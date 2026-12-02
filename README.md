@@ -1,0 +1,91 @@
+# NBTExplorer
+
+NBTExplorer 是一个开源的 NBT 编辑器，用于查看和编辑 Minecraft 游戏数据（存档、区块、schematic 等）。
+
+本仓库以 **Rust 实现为主项目**：仓库根目录就是 Cargo 工作区，`cargo build` / `cargo test` 直接可用。
+最初的 C#/.NET 实现原样保留在 [`reference/csharp/`](reference/csharp/README.md)，仅用于对照行为与字符串，不参与构建。
+
+* 单一可执行文件、跨平台（Windows / Linux / macOS）
+* 读写行为与原版逐字节一致（详见 [docs/rust-port.md](docs/rust-port.md)）
+* 提供 GUI（`nbtexplorer`，eframe/egui）与命令行（`nbtutil`）
+
+## 支持的格式
+
+* 标准 NBT 文件（`level.dat` 等，gzip / zlib / deflate / 未压缩）
+* Schematic 文件（`*.schematic`）
+* 未压缩 NBT（`idcounts.dat` 等）
+* Minecraft region 文件（`*.mcr`）
+* Minecraft anvil 文件（`*.mca`）
+* Cubic Chunks region 文件（`r2.*.mcr` / `r2.*.mca`，256 字节扇区）
+* 目录树浏览、搜索、查找替换、区块查找、十六进制/文本数组编辑
+
+## 目录结构
+
+```text
+.
+├── Cargo.toml               # Cargo 工作区（仓库根即工作区）
+├── Cargo.lock
+├── .cargo/config.toml       # 关闭 Cargo 证书吊销检查，见文件注释
+├── crates/
+│   ├── nbt-format/          # NBT 标签模型、读写、压缩、region、JSON（对应 Substrate）
+│   ├── nbt-model/           # 节点树、容器、能力位、搜索规则、文件类型注册表（对应 NBTModel）
+│   ├── nbt-util/            # 命令行工具 nbtutil（对应 NBTUtil）
+│   └── nbt-explorer/        # GUI nbtexplorer（eframe/egui，对应 NBTExplorer WinForms/Mac）
+├── docs/
+│   ├── rust-port.md         # 架构、行为一致性要点、有意差异、测试说明
+│   └── gui-behavior-spec.md # WinForms 版 GUI 行为规格（Rust GUI 的复刻依据）
+├── reference/               # 参考实现，不参与构建
+│   ├── README.md            # 参考实现说明与本仓库布局差异
+│   └── csharp/              # 原 C# 解决方案（NBTExplorer / NBTModel / NBTUtil / WiX 安装器）
+├── target/                  # 构建产物（已忽略）
+├── LICENSE.txt
+└── README.md
+```
+
+## 构建与运行
+
+需要 Rust 1.80 或更高版本（edition 2021）。在仓库根目录执行：
+
+```powershell
+cargo build --release
+
+# GUI
+.\target\release\nbtexplorer.exe [文件或目录 ...]
+
+# 命令行
+.\target\release\nbtutil.exe --path "E:\world\level.dat" --print
+.\target\release\nbtutil.exe --path "E:\world\level.dat" --printtree --types
+.\target\release\nbtutil.exe --path "E:\world\level.dat/Data/Player/Health" --setvalue 20
+.\target\release\nbtutil.exe --path "E:\world\level.dat" --json out.json
+```
+
+`nbtutil` 的 NDesk 风格选项、输出文本与退出码尽量与原版一致，细节见 [docs/rust-port.md](docs/rust-port.md)。
+
+## 测试
+
+```powershell
+cargo test                 # 全部单元/集成测试
+cargo test -p nbt-format   # NBT 读写、.NET 顺序、压缩、region、JSON、数字格式
+cargo test -p nbt-model    # 节点模型、编辑/保存、region chunk、搜索、替换
+cargo test -p nbt-util     # CLI 端到端（打印、setvalue、setlist、json、帮助）
+cargo test -p nbt-explorer # 十六进制/文本转换
+```
+
+用例清单与快速生成测试数据的示例程序（`crates/nbt-util/examples/`）见 [docs/rust-port.md](docs/rust-port.md#测试)。
+
+## 文档
+
+* [docs/rust-port.md](docs/rust-port.md) —— 工作区结构、行为一致性要点、有意差异、测试与已知限制
+* [docs/gui-behavior-spec.md](docs/gui-behavior-spec.md) —— WinForms 版 GUI 行为规格
+* [reference/README.md](reference/README.md) —— C# 参考实现的定位、目录说明与布局差异
+* [reference/csharp/README.md](reference/csharp/README.md) —— 上游 README（格式支持与系统要求）
+
+## 参考实现（C#）
+
+原版 C# 解决方案（WinForms + MonoMac、`NBTModel`、`NBTUtil`、WiX 安装器）整体位于
+[`reference/csharp/`](reference/csharp/README.md)。它只用于对照行为与字符串，不参与 Rust 构建；
+该工程面向 .NET Framework 2.0，需要 Windows + Visual Studio（安装器另需 WiX）才能编译，本仓库不保证其可直接构建。
+
+## 许可证
+
+MIT，见 [LICENSE.txt](LICENSE.txt)。上游项目：[jaquadro/NBTExplorer](https://github.com/jaquadro/NBTExplorer)，原始 C# 实现版权归 jaquadro 及贡献者所有。

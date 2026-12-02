@@ -1,0 +1,6 @@
+# Some Windows/China networks fail certificate revocation lookups (schannel
+# CRYPT_E_REVOCATION_OFFLINE) while downloading the crates.io index.  Disabling
+# the revocation check for Cargo's HTTP client keeps `cargo build` usable on
+# such machines.  Remove this file if your network does not need it.
+[http]
+check-revoke = false

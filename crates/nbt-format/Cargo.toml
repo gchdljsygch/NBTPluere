@@ -1,0 +1,12 @@
+[package]
+name = "nbt-format"
+description = "NBT tag model, NbtTree serialization, MCR/MCA region files and JSON export (Rust port of Substrate)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+flate2.workspace = true
+
+[dev-dependencies]

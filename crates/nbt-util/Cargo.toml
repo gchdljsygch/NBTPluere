@@ -1,0 +1,15 @@
+[package]
+name = "nbt-util"
+description = "NBTUtil: command-line NBT query/edit tool (Rust port)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nbtutil"
+path = "src/main.rs"
+
+[dependencies]
+nbt-format.workspace = true
+nbt-model.workspace = true

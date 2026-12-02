@@ -1,0 +1,19 @@
+[package]
+name = "nbt-explorer"
+description = "NBTExplorer GUI (Rust port)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nbtexplorer"
+path = "src/main.rs"
+
+[dependencies]
+nbt-format.workspace = true
+nbt-model.workspace = true
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }

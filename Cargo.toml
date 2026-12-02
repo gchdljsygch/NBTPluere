@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nbt-format",
+    "crates/nbt-model",
+    "crates/nbt-util",
+    "crates/nbt-explorer",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+repository = "https://github.com/jaquadro/NBTExplorer"
+
+[workspace.dependencies]
+nbt-format = { path = "crates/nbt-format" }
+nbt-model = { path = "crates/nbt-model" }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"

@@ -1,0 +1,19 @@
+# Rust (workspace lives at the repository root)
+/target/
+
+# C# reference implementation (reference/csharp)
+bin/
+obj/
+Staging/
+*.suo
+*.user
+*.userprefs
+*.cache
+UpgradeLog*.htm
+
+# Editors / OS noise
+.vs/
+.idea/
+.DS_Store
+Thumbs.db
+/reference/
