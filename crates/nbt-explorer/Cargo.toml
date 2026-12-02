@@ -11,6 +11,7 @@ name = "nbtexplorer"
 path = "src/main.rs"
 
 [dependencies]
+nbt-text.workspace = true
 nbt-format.workspace = true
 nbt-model.workspace = true
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }

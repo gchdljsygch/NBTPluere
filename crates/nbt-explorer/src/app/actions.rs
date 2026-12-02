@@ -1,4 +1,5 @@
 use super::{App, Dialog, Pending};
+use crate::ui_text::TextKey;
 use crate::{chunk_finder::ChunkFinderState, replace_view::ReplaceWindow, settings};
 use eframe::egui;
 use nbt_model::{NodeKind, TagType};
@@ -35,15 +36,15 @@ pub(super) enum Action {
 impl App {
     pub(super) fn handle(&mut self, action: Action, ctx: &egui::Context) {
         match action {
-            Action::OpenFile => self.confirm("Open new file anyway?", Pending::OpenFileDialog),
+            Action::OpenFile => self.confirm(TextKey::ConfirmOpenFile, Pending::OpenFileDialog),
             Action::OpenFolder => {
-                self.confirm("Open new folder anyway?", Pending::OpenFolderDialog)
+                self.confirm(TextKey::ConfirmOpenFolder, Pending::OpenFolderDialog)
             }
             Action::OpenMinecraft => {
-                self.confirm("Open Minecraft save folder anyway?", Pending::OpenMinecraft)
+                self.confirm(TextKey::ConfirmOpenMinecraft, Pending::OpenMinecraft)
             }
             Action::OpenPath(paths) => {
-                self.confirm("Open the selected paths anyway?", Pending::OpenPaths(paths))
+                self.confirm(TextKey::ConfirmOpenPaths, Pending::OpenPaths(paths))
             }
             Action::OpenInExplorer => {
                 if let Some(node) = self.primary {
@@ -57,7 +58,7 @@ impl App {
             Action::Refresh => {
                 if let Some(node) = self.primary {
                     if self.store.can_refresh_node(node) {
-                        self.confirm("Refresh data anyway?", Pending::Refresh(node));
+                        self.confirm(TextKey::ConfirmRefresh, Pending::Refresh(node));
                     }
                 }
             }
@@ -114,7 +115,7 @@ impl App {
             }
             Action::ZoomReset => self.set_ui_scale(settings::DEFAULT_UI_SCALE, ctx),
             Action::SetUiScale(scale) => self.set_ui_scale(scale, ctx),
-            Action::Exit => self.confirm("Close anyway?", Pending::Exit),
+            Action::Exit => self.confirm(TextKey::ConfirmClose, Pending::Exit),
         }
         if self.close_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

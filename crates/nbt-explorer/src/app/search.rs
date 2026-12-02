@@ -1,6 +1,7 @@
 use super::{App, Dialog};
 use crate::dialogs::FindState;
 use crate::replace_view::{ReplaceAction, ReplaceWindow};
+use crate::ui_text::{tr, TextKey, UI};
 use eframe::egui;
 use nbt_model::{search, NodeId, NodeStore};
 
@@ -178,12 +179,18 @@ impl App {
     ) {
         self.search_session = None;
         self.schedule(
-            "Searching...",
+            TextKey::Searching,
             move |store| {
                 let mut session = SearchSession {
                     root,
                     results: collect_matches(store, root, |store, node| {
-                        search::matches_name_value(store, node, name.as_deref(), value.as_deref())
+                        search::matches_name_value_in(
+                            store,
+                            node,
+                            name.as_deref(),
+                            value.as_deref(),
+                            UI,
+                        )
                     }),
                     index: 0,
                 };
@@ -196,7 +203,7 @@ impl App {
 
     fn finish_search(&mut self, session: SearchSession, node: Option<NodeId>) {
         if session.results.is_empty() {
-            self.show_message("", "End of results");
+            self.show_message("", tr(TextKey::EndOfResults));
         } else {
             self.search_session = Some(session);
         }
@@ -209,11 +216,11 @@ impl App {
     pub(super) fn find_next(&mut self) {
         if let Some(mut session) = self.search_session.take() {
             if session.index >= session.results.len() {
-                self.show_message("", "End of results");
+                self.show_message("", tr(TextKey::EndOfResults));
                 return;
             }
             self.schedule(
-                "Finding next result...",
+                TextKey::FindingNextResult,
                 move |store| {
                     let node = session.next(store);
                     (session, node)
@@ -238,7 +245,7 @@ impl App {
             ReplaceAction::None => self.replace_window = Some(window),
             ReplaceAction::Cancel => {}
             action => self.schedule(
-                "Finding and replacing...",
+                TextKey::FindingAndReplacing,
                 move |store| {
                     let mut found = None;
                     let mut end = false;
@@ -283,7 +290,7 @@ impl App {
                         app.scroll_to = Some(node);
                     }
                     if end {
-                        app.show_message("", "End of Results");
+                        app.show_message("", tr(TextKey::EndOfReplaceResults));
                     }
                 },
             ),

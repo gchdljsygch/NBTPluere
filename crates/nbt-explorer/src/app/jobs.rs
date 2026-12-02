@@ -4,6 +4,7 @@ use super::{
     tree::{visible_rows, VisibleRow},
     App,
 };
+use crate::ui_text::{tr, TextKey};
 use eframe::egui;
 use nbt_model::{NodeId, NodeStore};
 use std::collections::VecDeque;
@@ -27,12 +28,12 @@ pub(super) struct Jobs {
 
 #[derive(Clone, Copy)]
 pub(super) enum JobKind {
-    Background(&'static str),
+    Background(TextKey),
     ExpandCollapse(NodeId),
 }
 
-impl From<&'static str> for JobKind {
-    fn from(label: &'static str) -> Self {
+impl From<TextKey> for JobKind {
+    fn from(label: TextKey) -> Self {
         Self::Background(label)
     }
 }
@@ -40,8 +41,8 @@ impl From<&'static str> for JobKind {
 impl JobKind {
     fn label(self) -> &'static str {
         match self {
-            Self::Background(label) => label,
-            Self::ExpandCollapse(_) => "Updating tree...",
+            Self::Background(label) => tr(label),
+            Self::ExpandCollapse(_) => tr(TextKey::UpdatingTree),
         }
     }
 }
@@ -101,7 +102,7 @@ impl App {
             }
         }
         if self.jobs.queue.is_empty() && self.visible_revision != self.store.revision() {
-            self.schedule("Updating tree...", |_| (), |_, _| ());
+            self.schedule(TextKey::UpdatingTree, |_| (), |_, _| ());
         }
         let (kind, work) = self.jobs.queue.pop_front()?;
         let mut store = std::mem::take(&mut self.store);
@@ -119,7 +120,7 @@ impl App {
             let (rows, finish) = result.unwrap_or_else(|_| {
                 (
                     None,
-                    Box::new(|app| app.show_message("", "The background operation failed.")),
+                    Box::new(|app| app.show_message("", tr(TextKey::BackgroundOperationFailed))),
                 )
             });
             let _ = tx.send(JobResult {

@@ -1,10 +1,11 @@
 mod animation;
 use super::{jobs::JobKind, Action, App};
+use crate::ui_text::{tr, TextKey, UI};
 use animation::Band;
 pub(super) use animation::TreeAnimation;
 use eframe::egui::{self, emath::GuiRounding, Color32, FontId, Key, Pos2, Rect, Sense, Vec2};
 use nbt_model::shared::tag_type;
-use nbt_model::{natural_compare, NodeId, NodeKind, NodeStore, TagType};
+use nbt_model::{natural_compare, NodeId, NodeKind, NodeStore, NodeText, TagType};
 
 const ROW_HEIGHT: f32 = 18.0;
 /// Left padding of a tree row, before the depth indentation.
@@ -42,7 +43,7 @@ fn icon_for_node(store: &NodeStore, id: NodeId) -> &'static str {
 pub(super) struct VisibleRow {
     pub(super) node: NodeId,
     depth: usize,
-    pub(super) display: String,
+    pub(super) text: NodeText,
     icon: &'static str,
     expanded: bool,
     has_children: bool,
@@ -53,7 +54,7 @@ impl VisibleRow {
         Self {
             node,
             depth,
-            display: store.node_display(node),
+            text: store.node_text(node),
             icon: icon_for_node(store, node),
             expanded: store.is_expanded(node),
             has_children: store.has_unexpanded_children(node) || !store.children(node).is_empty(),
@@ -100,14 +101,13 @@ pub(super) fn visible_rows(store: &NodeStore) -> Vec<VisibleRow> {
                             u8::from(!matches!(store.kind(row.node), NodeKind::Directory { .. }))
                         }
                     };
-                    (order, row)
+                    (order, row.text.node_sort_key(), row)
                 })
                 .collect();
-            children.sort_by(|(a, left), (b, right)| {
-                a.cmp(b)
-                    .then_with(|| natural_compare(&left.display, &right.display))
+            children.sort_by(|(a, left, _), (b, right, _)| {
+                a.cmp(b).then_with(|| natural_compare(left, right))
             });
-            stack.extend(children.into_iter().rev().map(|(_, row)| row));
+            stack.extend(children.into_iter().rev().map(|(_, _, row)| row));
         }
     }
     rows
@@ -457,7 +457,7 @@ impl App {
             painter.text(
                 Pos2::new(x, rect.center().y),
                 egui::Align2::LEFT_CENTER,
-                &row.display,
+                row.text.render(UI),
                 FontId::proportional(13.0),
                 text_color,
             );
@@ -528,21 +528,24 @@ impl App {
                     || !self.store.children(node).is_empty();
                 if has_children {
                     if self.store.is_expanded(node) {
-                        let collapse = egui::RichText::new("Collapse").strong();
+                        let collapse = egui::RichText::new(tr(TextKey::Collapse)).strong();
                         if ui.button(collapse).clicked() {
                             row_command = Some(RowCommand::Collapse);
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button("Expand Children").clicked() {
+                        if ui.button(tr(TextKey::ExpandChildren)).clicked() {
                             row_command = Some(RowCommand::ExpandChildren);
                             ui.close();
                         }
-                        if ui.button("Expand Tree").clicked() {
+                        if ui.button(tr(TextKey::ExpandTree)).clicked() {
                             row_command = Some(RowCommand::ExpandTree);
                             ui.close();
                         }
-                    } else if ui.button(egui::RichText::new("Expand").strong()).clicked() {
+                    } else if ui
+                        .button(egui::RichText::new(tr(TextKey::Expand)).strong())
+                        .clicked()
+                    {
                         row_command = Some(RowCommand::Expand);
                         ui.close();
                     }
@@ -551,7 +554,7 @@ impl App {
                     if ui
                         .add_enabled(
                             self.store.can_move_node_up(node),
-                            egui::Button::new("Move Up"),
+                            egui::Button::new(tr(TextKey::MoveUp)),
                         )
                         .clicked()
                     {
@@ -561,7 +564,7 @@ impl App {
                     if ui
                         .add_enabled(
                             self.store.can_move_node_down(node),
-                            egui::Button::new("Move Down"),
+                            egui::Button::new(tr(TextKey::MoveDown)),
                         )
                         .clicked()
                     {
@@ -570,7 +573,7 @@ impl App {
                     }
                 }
                 if matches!(self.store.kind(node), NodeKind::Directory { .. })
-                    && ui.button("Open in Explorer").clicked()
+                    && ui.button(tr(TextKey::OpenInExplorer)).clicked()
                 {
                     row_command = Some(RowCommand::OpenExplorer);
                     ui.close();
@@ -645,7 +648,8 @@ impl App {
                 let index = (start + offset) % count;
                 let node = self.visible[index].node;
                 if self.visible[index]
-                    .display
+                    .text
+                    .render(UI)
                     .to_lowercase()
                     .starts_with(character.to_ascii_lowercase())
                 {

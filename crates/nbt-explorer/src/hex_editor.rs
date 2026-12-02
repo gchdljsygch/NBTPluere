@@ -5,6 +5,7 @@
 //! insert/overwrite mode and a Cut/Copy/Paste/SelectAll context menu.  This
 //! module reproduces those behaviours in an egui grid.
 
+use crate::ui_text::{tr, TextKey, UI};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Vec2};
 
 use nbt_model::NodeId;
@@ -55,7 +56,7 @@ impl HexEditorState {
         let text = raw_to_text(&bytes, normalized_elem);
         HexEditorState {
             tag_node,
-            title: format!("Editing: {name}"),
+            title: UI.format(TextKey::EditingName, &[&name]),
             bytes_per_elem: normalized_elem,
             bytes,
             text,
@@ -180,7 +181,7 @@ impl HexEditorState {
 
             ui.horizontal(|ui| {
                 if ui
-                    .selectable_label(self.tab == HexTab::Text, "Text View")
+                    .selectable_label(self.tab == HexTab::Text, tr(TextKey::TextView))
                     .clicked()
                     && self.tab != HexTab::Text
                 {
@@ -188,7 +189,7 @@ impl HexEditorState {
                     self.text = raw_to_text(&self.bytes, self.bytes_per_elem);
                 }
                 if ui
-                    .selectable_label(self.tab == HexTab::Hex, "Hex View")
+                    .selectable_label(self.tab == HexTab::Hex, tr(TextKey::HexView))
                     .clicked()
                     && self.tab != HexTab::Hex
                 {
@@ -208,17 +209,17 @@ impl HexEditorState {
 
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.button("Import").clicked() {
+                if ui.button(tr(TextKey::Import)).clicked() {
                     self.import();
                 }
-                if ui.button("Export").clicked() {
+                if ui.button(tr(TextKey::Export)).clicked() {
                     self.export();
                 }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr(TextKey::Cancel)).clicked() {
                         outcome = HexOutcome::Cancel;
                     }
-                    if ui.button("OK").clicked() {
+                    if ui.button(tr(TextKey::Ok)).clicked() {
                         outcome = HexOutcome::Ok;
                     }
                 });
@@ -406,7 +407,7 @@ impl HexEditorState {
                     if ui
                         .add_enabled(
                             has_selection,
-                            egui::Button::new("Cut").shortcut_text("Ctrl+X"),
+                            egui::Button::new(tr(TextKey::Cut)).shortcut_text("Ctrl+X"),
                         )
                         .clicked()
                     {
@@ -419,7 +420,7 @@ impl HexEditorState {
                     if ui
                         .add_enabled(
                             has_selection,
-                            egui::Button::new("Copy").shortcut_text("Ctrl+C"),
+                            egui::Button::new(tr(TextKey::Copy)).shortcut_text("Ctrl+C"),
                         )
                         .clicked()
                     {
@@ -429,7 +430,7 @@ impl HexEditorState {
                     if ui
                         .add_enabled(
                             !self.bytes.is_empty(),
-                            egui::Button::new("Paste").shortcut_text("Ctrl+V"),
+                            egui::Button::new(tr(TextKey::Paste)).shortcut_text("Ctrl+V"),
                         )
                         .clicked()
                     {
@@ -440,7 +441,7 @@ impl HexEditorState {
                     }
                     ui.separator();
                     if ui
-                        .add(egui::Button::new("SelectAll").shortcut_text("Ctrl+A"))
+                        .add(egui::Button::new(tr(TextKey::SelectAll)).shortcut_text("Ctrl+A"))
                         .clicked()
                     {
                         self.select_all();
@@ -586,12 +587,12 @@ impl HexEditorState {
                 let element = self.caret.checked_div(self.bytes_per_elem).unwrap_or(0);
                 ui.horizontal(|ui| {
                     ui.monospace(format!("0x{:04X}", self.caret));
-                    ui.monospace(format!("Element {element}"));
+                    ui.monospace(UI.format(TextKey::ElementIndex, &[&element]));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.monospace(if self.insert_mode {
-                            "Insert"
+                            tr(TextKey::Insert)
                         } else {
-                            "Overwrite"
+                            tr(TextKey::Overwrite)
                         });
                     });
                 });
@@ -599,7 +600,7 @@ impl HexEditorState {
             HexTab::Text => {
                 let element = element_index_at(&self.text, self.text_cursor);
                 ui.horizontal(|ui| {
-                    ui.monospace(format!("Element {element}"));
+                    ui.monospace(UI.format(TextKey::ElementIndex, &[&element]));
                 });
             }
         }
@@ -607,8 +608,8 @@ impl HexEditorState {
 
     fn import(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("All Files", &["*"])
-            .add_filter("Text Data (*.txt)", &["txt"])
+            .add_filter(tr(TextKey::AllFiles), &["*"])
+            .add_filter(tr(TextKey::TextFileFilter), &["txt"])
             .pick_file()
         else {
             return;
@@ -620,7 +621,7 @@ impl HexEditorState {
         let data = match std::fs::read(&path) {
             Ok(data) => data,
             Err(error) => {
-                self.show_error("import", &path, &error.to_string());
+                self.show_error(TextKey::ImportFailed, &path, &error.to_string());
                 return;
             }
         };
@@ -638,8 +639,8 @@ impl HexEditorState {
 
     fn export(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("Binary Data", &["*"])
-            .add_filter("Text Data (*.txt)", &["txt"])
+            .add_filter(tr(TextKey::BinaryData), &["*"])
+            .add_filter(tr(TextKey::TextFileFilter), &["txt"])
             .save_file()
         else {
             return;
@@ -654,18 +655,14 @@ impl HexEditorState {
             std::fs::write(&path, &self.bytes)
         };
         if let Err(error) = result {
-            self.show_error("export", &path, &error.to_string());
+            self.show_error(TextKey::ExportFailed, &path, &error.to_string());
         }
     }
 
-    fn show_error(&self, what: &str, path: &std::path::Path, error: &str) {
-        let message = format!(
-            "Failed to {what} data {} \"{}\"\n\nException: {error}",
-            if what == "import" { "from" } else { "to" },
-            path.to_string_lossy()
-        );
+    fn show_error(&self, key: TextKey, path: &std::path::Path, error: &str) {
+        let message = UI.format(key, &[&path.display(), &error]);
         rfd::MessageDialog::new()
-            .set_title("NBTExplorer")
+            .set_title(tr(TextKey::AppName))
             .set_description(message)
             .show();
     }

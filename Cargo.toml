@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/nbt-text",
     "crates/nbt-format",
     "crates/nbt-model",
     "crates/nbt-util",
@@ -15,6 +16,7 @@ license = "MIT"
 repository = "https://github.com/jaquadro/NBTExplorer"
 
 [workspace.dependencies]
+nbt-text = { path = "crates/nbt-text" }
 nbt-format = { path = "crates/nbt-format" }
 nbt-model = { path = "crates/nbt-model" }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }

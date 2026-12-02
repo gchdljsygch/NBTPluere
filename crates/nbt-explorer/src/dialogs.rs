@@ -4,6 +4,7 @@
 //! buttons and return an [`Outcome`]; the application validates and applies the
 //! result, showing the original `MessageBox` strings on failure.
 
+use crate::ui_text::{tr, TextKey, UI};
 use nbt_model::shared::{SharedCell, TagValue};
 use nbt_model::SharedTag;
 use std::sync::Arc;
@@ -23,24 +24,23 @@ pub enum Outcome {
 fn modal(
     ctx: &egui::Context,
     id: &str,
-    title: &str,
+    title: TextKey,
     width: f32,
-    ok_label: &str,
-    cancel_label: &str,
+    ok_label: TextKey,
     add_contents: impl FnOnce(&mut egui::Ui, &mut Outcome),
 ) -> Outcome {
     let mut outcome = Outcome::None;
     egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
         ui.set_width(width);
-        ui.heading(title);
+        ui.heading(tr(title));
         ui.add_space(6.0);
         add_contents(ui, &mut outcome);
         ui.add_space(8.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button(cancel_label).clicked() {
+            if ui.button(tr(TextKey::Cancel)).clicked() {
                 outcome = Outcome::Cancel;
             }
-            if ui.button(ok_label).clicked() {
+            if ui.button(tr(ok_label)).clicked() {
                 outcome = Outcome::Ok;
             }
         });
@@ -89,16 +89,16 @@ impl EditNameState {
         let mut outcome = Outcome::None;
         egui::Modal::new(egui::Id::unique("edit_name")).show(ctx, |ui| {
             ui.set_width(220.0);
-            ui.heading("Edit Name...");
+            ui.heading(tr(TextKey::EditName));
             ui.add_space(6.0);
             let response = ui.text_edit_singleline(&mut self.value);
             response.request_focus();
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr(TextKey::Cancel)).clicked() {
                     outcome = Outcome::Cancel;
                 }
-                if ui.button("OK").clicked() {
+                if ui.button(tr(TextKey::Ok)).clicked() {
                     outcome = Outcome::Ok;
                 }
             });
@@ -128,7 +128,7 @@ impl EditStringState {
         modal_info_buttons(
             ctx,
             "edit_string",
-            "Edit String...",
+            tr(TextKey::EditString),
             355.0,
             |ui, outcome| {
                 ui.add_sized([331.0, 116.0], egui::TextEdit::multiline(&mut self.value));
@@ -155,10 +155,10 @@ fn modal_info_buttons(
         add_contents(ui, &mut outcome);
         ui.add_space(8.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Cancel").clicked() {
+            if ui.button(tr(TextKey::Cancel)).clicked() {
                 outcome = Outcome::Cancel;
             }
-            if ui.button("OK").clicked() {
+            if ui.button(tr(TextKey::Ok)).clicked() {
                 outcome = Outcome::Ok;
             }
         });
@@ -184,10 +184,9 @@ impl EditValueState {
         modal(
             ctx,
             "edit_value",
-            "Edit Value...",
+            TextKey::EditValueTitle,
             220.0,
-            "OK",
-            "Cancel",
+            TextKey::Ok,
             |ui, outcome| {
                 ui.add(egui::TextEdit::singleline(&mut self.text).desired_width(196.0));
                 let _ = outcome;
@@ -221,20 +220,19 @@ impl CreateTagState {
         modal(
             ctx,
             "create_tag",
-            "Create Tag...",
+            TextKey::CreateTag,
             277.0,
-            "OK",
-            "Cancel",
+            TextKey::Ok,
             |ui, outcome| {
                 egui::Grid::new("create_tag_grid")
                     .num_columns(2)
                     .spacing([8.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Name:");
+                        ui.label(tr(TextKey::NameLabel));
                         ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(209.0));
                         ui.end_row();
                         if sized {
-                            ui.label("Size:");
+                            ui.label(tr(TextKey::SizeLabel));
                             ui.add(egui::TextEdit::singleline(&mut self.size).desired_width(67.0));
                             ui.end_row();
                         }
@@ -262,23 +260,22 @@ impl FindState {
         modal(
             ctx,
             "find_dialog",
-            "Find",
+            TextKey::Find,
             361.0,
-            "Find",
-            "Cancel",
+            TextKey::Find,
             |ui, outcome| {
                 egui::Grid::new("find_grid")
                     .num_columns(2)
                     .spacing([8.0, 6.0])
                     .show(ui, |ui| {
-                        ui.checkbox(&mut self.check_name, "Name:");
+                        ui.checkbox(&mut self.check_name, tr(TextKey::NameLabel));
                         let response =
                             ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(273.0));
                         if response.changed() {
                             self.check_name = true;
                         }
                         ui.end_row();
-                        ui.checkbox(&mut self.check_value, "Value:");
+                        ui.checkbox(&mut self.check_value, tr(TextKey::ValueLabel));
                         let response = ui
                             .add(egui::TextEdit::singleline(&mut self.value).desired_width(273.0));
                         if response.changed() {
@@ -300,35 +297,27 @@ pub const APP_VERSION: &str = "2.8.0";
 pub const ABOUT_URL: &str = "https://github.com/jaquadro/NBTExplorer";
 
 pub fn about_text() -> String {
-    format!(
-        "NBTExplorer {APP_VERSION}\r\n\
-         Copyright \u{00A9}2011-2017 Justin Aquadro\r\n\
-         \r\n\
-         NBTExplorer is based on NBTEdit by copygirl\r\n\
-         Fugue icon set: p.yusukekamiyamane.com\r\n\
-         \r\n\
-         Email: jaquadro@gmail.com"
-    )
+    UI.format(TextKey::AboutBody, &[&APP_VERSION])
 }
 
 pub fn show_about(ctx: &egui::Context, open_url: &mut bool) -> Outcome {
     let mut outcome = Outcome::None;
     egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
         ui.set_width(380.0);
-        ui.heading("About NBTExplorer");
+        ui.heading(tr(TextKey::AboutNBTExplorer));
         ui.add_space(6.0);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new(about_text()).size(13.0));
                 ui.add_space(4.0);
-                if ui.link("NBTExplorer Github Project Page").clicked() {
+                if ui.link(tr(TextKey::ProjectPage)).clicked() {
                     *open_url = true;
                 }
             });
         });
         ui.add_space(8.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("OK").clicked() {
+            if ui.button(tr(TextKey::Ok)).clicked() {
                 outcome = Outcome::Cancel;
             }
         });
@@ -366,13 +355,13 @@ impl MessageBoxState {
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.ok_cancel {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr(TextKey::Cancel)).clicked() {
                         outcome = MessageBoxOutcome::Cancel;
                     }
-                    if ui.button("OK").clicked() {
+                    if ui.button(tr(TextKey::Ok)).clicked() {
                         outcome = MessageBoxOutcome::Ok;
                     }
-                } else if ui.button("OK").clicked() {
+                } else if ui.button(tr(TextKey::Ok)).clicked() {
                     outcome = MessageBoxOutcome::Ok;
                 }
             });

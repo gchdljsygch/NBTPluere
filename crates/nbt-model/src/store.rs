@@ -6,14 +6,14 @@
 //! strings, capabilities and operations.
 
 use crate::shared::SharedCell;
+use crate::NodeText;
+use nbt_text::I18n;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nbt_format::numfmt::{
-    format_g_f32, format_g_f64, parse_f32, parse_f64, parse_i16, parse_i32, parse_i64, parse_u8,
-};
+use nbt_format::numfmt::{parse_f32, parse_f64, parse_i16, parse_i32, parse_i64, parse_u8};
 use nbt_format::{
     load_tree_file, save_tree_file, CompressionType, NbtTree, RegionFile, RegionKey, Tag, TagType,
 };
@@ -486,46 +486,42 @@ impl NodeStore {
         }
     }
 
-    /// `DataNode.NodeDisplay`
+    /// English display used by CLI output and existing model callers.
     pub fn node_display(&self, id: NodeId) -> String {
+        self.node_text(id).render(I18n::default())
+    }
+
+    pub fn node_text(&self, id: NodeId) -> NodeText {
         match self.kind(id) {
             NodeKind::Tag { tag } => {
-                let prefix = match self.node_name(id) {
-                    Some(name) if !name.is_empty() => format!("{name}: "),
-                    _ => String::new(),
-                };
-                tag_display(&prefix, tag)
+                NodeText::tag(self.node_name(id).filter(|s| !s.is_empty()), tag)
             }
-            NodeKind::NbtFile { path, tree, .. } => {
-                let name = file_name(path);
-                if let Some(tree) = tree {
-                    let count = Self::compound_len(&tree.root);
-                    if !tree.name.is_empty() {
-                        format!("{name} [{}: {count} entries]", tree.name)
-                    } else {
-                        format!("{name} [{count} entries]")
-                    }
-                } else {
-                    name
-                }
-            }
-            NodeKind::RegionFile { path, .. } | NodeKind::CubicRegion { path, .. } => {
-                file_name(path)
-            }
+            NodeKind::NbtFile {
+                path,
+                tree: Some(tree),
+                ..
+            } => NodeText::File {
+                name: file_name(path),
+                root: tree.name.clone(),
+                entries: Self::compound_len(&tree.root),
+            },
+            NodeKind::NbtFile { path, .. }
+            | NodeKind::RegionFile { path, .. }
+            | NodeKind::CubicRegion { path, .. }
+            | NodeKind::Directory { path } => NodeText::Name(file_name(path)),
             NodeKind::RegionChunk { region, x, z, .. } => {
                 let key = region.borrow().parse_coordinates_from_name();
-                let abs_chunk = if key.is_valid() {
-                    format!(
-                        "        in world at ({}, {})",
-                        i64::from(key.x) * 32 + i64::from(*x),
-                        i64::from(key.z) * 32 + i64::from(*z)
-                    )
-                } else {
-                    String::new()
-                };
-                format!("Chunk [{x}, {z}]{abs_chunk}")
+                NodeText::Chunk {
+                    x: *x,
+                    z: *z,
+                    world: key.is_valid().then(|| {
+                        (
+                            i64::from(key.x) * 32 + i64::from(*x),
+                            i64::from(key.z) * 32 + i64::from(*z),
+                        )
+                    }),
+                }
             }
-            NodeKind::Directory { path } => directory_display(path),
         }
     }
 
@@ -1785,33 +1781,10 @@ impl NodeStore {
 // ----------------------------------------------------------------------
 
 pub fn tag_display(prefix: &str, tag: &SharedTag) -> String {
-    match &*tag.borrow() {
-        TagValue::Byte(value) => format!("{prefix}{}", *value as i8),
-        TagValue::Short(value) => format!("{prefix}{value}"),
-        TagValue::Int(value) => format!("{prefix}{value}"),
-        TagValue::Long(value) => format!("{prefix}{value}"),
-        TagValue::Float(value) => format!("{prefix}{}", format_g_f32(*value)),
-        TagValue::Double(value) => format!("{prefix}{}", format_g_f64(*value)),
-        TagValue::String(value) => format!("{prefix}{}", value.replace('\n', "\u{00B6}")),
-        TagValue::ByteArray(data) => format!("{prefix}{} bytes", data.len()),
-        TagValue::IntArray(data) => format!("{prefix}{} integers", data.len()),
-        TagValue::ShortArray(data) => format!("{prefix}{} shorts", data.len()),
-        TagValue::LongArray(data) => format!("{prefix}{} long integers", data.len()),
-        TagValue::Compound(compound) => {
-            let count = compound.len();
-            format!(
-                "{prefix}{count} {}",
-                if count == 1 { "entry" } else { "entries" }
-            )
-        }
-        TagValue::List(list) => {
-            let count = list.len();
-            format!(
-                "{prefix}{count} {}",
-                if count == 1 { "entry" } else { "entries" }
-            )
-        }
-    }
+    format!(
+        "{prefix}{}",
+        NodeText::tag(None, tag).render(I18n::default())
+    )
 }
 
 /// `Path.GetFileName` with Windows semantics.
@@ -1821,10 +1794,6 @@ pub fn file_name(path: &Path) -> String {
         return String::new();
     }
     text.rsplit(['/', '\\']).next().unwrap_or("").to_string()
-}
-
-fn directory_display(path: &Path) -> String {
-    file_name(path)
 }
 
 /// `DirectoryDataNode.NodePathName`: mirrors the original's

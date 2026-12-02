@@ -12,6 +12,7 @@
 //! * [`natural`] is the `NaturalComparer` used for tree ordering.
 
 pub mod natural;
+pub mod node_text;
 pub mod path;
 pub mod registry;
 pub mod search;
@@ -19,6 +20,7 @@ pub mod shared;
 pub mod store;
 
 pub use natural::natural_compare;
+pub use node_text::NodeText;
 pub use path::NbtPathEnumerator;
 pub use registry::{
     cubic_region_file_name_pattern, nbt_file_name_pattern, region_file_name_pattern, FileType,

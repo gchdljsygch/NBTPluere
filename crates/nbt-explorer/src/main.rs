@@ -13,6 +13,7 @@ mod hex_editor;
 mod icons;
 mod replace_view;
 mod settings;
+mod ui_text;
 
 use app::App;
 use eframe::egui;

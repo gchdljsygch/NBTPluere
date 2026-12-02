@@ -1,4 +1,5 @@
 use super::App;
+use crate::ui_text::{tr, TextKey, UI};
 use crate::{dialogs::MessageBoxState, settings};
 use nbt_model::{NodeId, NodeStore};
 use std::path::Path;
@@ -15,7 +16,7 @@ pub(super) enum Pending {
 impl App {
     pub(crate) fn open_paths(&mut self, paths: Vec<String>) {
         self.schedule(
-            "Opening files...",
+            TextKey::OpeningFiles,
             move |store| {
                 let failures = store.open_paths(&paths);
                 (paths, failures)
@@ -42,7 +43,7 @@ impl App {
         self.anchor = None;
 
         if fail_count > 0 {
-            self.show_message("", "One or more selected files failed to open.");
+            self.show_message("", tr(TextKey::OpenFilesFailed));
         }
     }
 
@@ -66,18 +67,18 @@ impl App {
     }
 
     pub(super) fn save_all(&mut self) {
-        self.schedule("Saving...", NodeStore::save_all_roots, |app, result| {
+        self.schedule(TextKey::Saving, NodeStore::save_all_roots, |app, result| {
             if let Err(error) = result {
                 app.show_message("", &error);
             }
         });
     }
 
-    pub(super) fn confirm(&mut self, suffix: &str, pending: Pending) {
+    pub(super) fn confirm(&mut self, suffix: TextKey, pending: Pending) {
         if self.store.has_modifications() {
             self.message = Some(MessageBoxState {
-                title: "Unsaved Changes".to_string(),
-                message: format!("You currently have unsaved changes.  {suffix}"),
+                title: tr(TextKey::UnsavedChanges).to_string(),
+                message: UI.format(TextKey::UnsavedChangesPrompt, &[&tr(suffix)]),
                 ok_cancel: true,
             });
             self.message_ok = Some(pending);
@@ -90,12 +91,9 @@ impl App {
         match pending {
             Pending::OpenFileDialog => {
                 let files = rfd::FileDialog::new()
-                    .add_filter("All Files", &["*"])
-                    .add_filter(
-                        "NBT Files (*.dat, *.schematic)",
-                        &["dat", "nbt", "schematic"],
-                    )
-                    .add_filter("Region Files (*.mca, *.mcr)", &["mca", "mcr"])
+                    .add_filter(tr(TextKey::AllFiles), &["*"])
+                    .add_filter(tr(TextKey::NbtFileFilter), &["dat", "nbt", "schematic"])
+                    .add_filter(tr(TextKey::RegionFileFilter), &["mca", "mcr"])
                     .pick_files();
                 if let Some(files) = files {
                     let paths = files
@@ -120,7 +118,7 @@ impl App {
             Pending::OpenMinecraft => self.open_minecraft_directory(),
             Pending::Refresh(node) => {
                 self.schedule(
-                    "Refreshing...",
+                    TextKey::Refreshing,
                     move |store| {
                         if store.is_alive(node) {
                             store.refresh(node);
@@ -146,7 +144,7 @@ impl App {
         };
         if let Err(error) = result {
             let text = error.to_string();
-            self.show_message("Can't open directory", &text);
+            self.show_message(tr(TextKey::OpenDirectoryFailed), &text);
         }
     }
 }

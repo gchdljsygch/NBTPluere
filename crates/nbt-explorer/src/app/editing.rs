@@ -5,6 +5,7 @@ use crate::dialogs::{
     FindState, MessageBoxOutcome, Outcome, RenameTarget,
 };
 use crate::hex_editor::{self, HexEditorState};
+use crate::ui_text::{tr, TextKey};
 use eframe::egui;
 use nbt_model::format::numfmt::{parse_f32_checked, parse_f64_checked, FloatParseError};
 use nbt_model::shared::{tag_type, TagValue};
@@ -228,7 +229,7 @@ impl App {
                         let finder = state.as_ref().clone();
                         keep_open = false;
                         self.schedule(
-                            "Finding chunk...",
+                            TextKey::FindingChunk,
                             move |store| {
                                 let node = finder.find(store)?;
                                 let _ = store.expand(node);
@@ -239,7 +240,7 @@ impl App {
                                     app.select_single(node);
                                     app.scroll_to = Some(node);
                                 } else {
-                                    app.show_message("", "Chunk not found.");
+                                    app.show_message("", tr(TextKey::ChunkNotFound));
                                 }
                             },
                         );
@@ -279,11 +280,11 @@ impl App {
     fn apply_edit_name(&mut self, state: &EditNameState) -> bool {
         let text = state.value.trim().to_string();
         if text.is_empty() && !state.allow_empty {
-            self.show_message("", "You must provide a nonempty name.");
+            self.show_message("", tr(TextKey::NameRequired));
             return false;
         }
         if text != state.original && state.invalid_names.contains(&text) {
-            self.show_message("", "Duplicate name provided.");
+            self.show_message("", tr(TextKey::DuplicateName));
             return false;
         }
         if text == state.original {
@@ -300,10 +301,10 @@ impl App {
     fn apply_create_tag(&mut self, state: &CreateTagState) -> Result<(), String> {
         let name = state.name.trim().to_string();
         if name.is_empty() {
-            return Err("You must provide a nonempty name.".to_string());
+            return Err(tr(TextKey::NameRequired).to_string());
         }
         if state.invalid_names.contains(&name) {
-            return Err("Duplicate name provided.".to_string());
+            return Err(tr(TextKey::DuplicateName).to_string());
         }
         let mut size = 0usize;
         if CreateTagState::is_sized(state.tag_type) {
@@ -311,7 +312,7 @@ impl App {
                 .size
                 .trim()
                 .parse()
-                .map_err(|_| "Size must be a valid integer value.".to_string())?;
+                .map_err(|_| tr(TextKey::InvalidSize).to_string())?;
             size = parsed.max(0) as usize;
         }
         let tag = create_tag_value(state.tag_type, size);
@@ -342,36 +343,35 @@ fn apply_edit_value(store: &mut NodeStore, state: &EditValueState) -> Result<(),
         }
         TagType::Float => {
             let parsed = parse_f32_checked(text).map_err(|error| match error {
-                FloatParseError::Overflow => RANGE_MESSAGE.to_string(),
-                FloatParseError::Format => FORMAT_MESSAGE.to_string(),
+                FloatParseError::Overflow => tr(TextKey::ValueOutOfRange).to_string(),
+                FloatParseError::Format => tr(TextKey::InvalidValueFormat).to_string(),
             })?;
             TagValue::Float(parsed)
         }
         TagType::Double => {
             let parsed = parse_f64_checked(text).map_err(|error| match error {
-                FloatParseError::Overflow => RANGE_MESSAGE.to_string(),
-                FloatParseError::Format => FORMAT_MESSAGE.to_string(),
+                FloatParseError::Overflow => tr(TextKey::ValueOutOfRange).to_string(),
+                FloatParseError::Format => tr(TextKey::InvalidValueFormat).to_string(),
             })?;
             TagValue::Double(parsed)
         }
         TagType::String => TagValue::String(state.text.clone()),
-        _ => return Err(FORMAT_MESSAGE.to_string()),
+        _ => return Err(tr(TextKey::InvalidValueFormat).to_string()),
     };
     if store.set_tag_value(state.target, value) {
         Ok(())
     } else {
-        Err(FORMAT_MESSAGE.to_string())
+        Err(tr(TextKey::InvalidValueFormat).to_string())
     }
 }
-
-const FORMAT_MESSAGE: &str = "The value is formatted incorrectly for the given type.";
-const RANGE_MESSAGE: &str = "The value is outside the acceptable range for the given type.";
 
 fn classify_int_error(error: std::num::ParseIntError) -> String {
     use std::num::IntErrorKind;
     match error.kind() {
-        IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => RANGE_MESSAGE.to_string(),
-        _ => FORMAT_MESSAGE.to_string(),
+        IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => {
+            tr(TextKey::ValueOutOfRange).to_string()
+        }
+        _ => tr(TextKey::InvalidValueFormat).to_string(),
     }
 }
 

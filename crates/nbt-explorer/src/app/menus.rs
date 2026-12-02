@@ -1,4 +1,5 @@
 use super::{Action, App};
+use crate::ui_text::{tr, TextKey, UI};
 use crate::{icons, settings};
 use eframe::egui::{self, Vec2};
 use nbt_model::{NodeId, NodeKind, NodeStore, TagType};
@@ -36,11 +37,11 @@ const CREATE_TAG_ORDER: [TagType; 12] = [
     TagType::Compound,
 ];
 
-fn menu_entry(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
+fn menu_entry(ui: &mut egui::Ui, label: TextKey, shortcut: &str, enabled: bool) -> bool {
     let button = if shortcut.is_empty() {
-        egui::Button::new(label)
+        egui::Button::new(tr(label))
     } else {
-        egui::Button::new(label).shortcut_text(shortcut)
+        egui::Button::new(tr(label)).shortcut_text(shortcut)
     };
     ui.add_enabled(enabled, button).clicked()
 }
@@ -49,7 +50,7 @@ fn toolbar_button(
     ui: &mut egui::Ui,
     icons: &icons::Icons,
     icon: &str,
-    tooltip: &str,
+    tooltip: TextKey,
     enabled: bool,
 ) -> bool {
     let Some(image) = icons.image(icon, 16.0) else {
@@ -59,7 +60,7 @@ fn toolbar_button(
         .frame(false)
         .min_size(Vec2::new(24.0, 22.0));
     ui.add_enabled(enabled, button)
-        .on_hover_text(tooltip)
+        .on_hover_text(tr(tooltip))
         .clicked()
 }
 
@@ -130,109 +131,130 @@ impl App {
 
         egui::Panel::top("menu_bar").show(root, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if menu_entry(ui, "Open...", "Ctrl+O", true) {
+                ui.menu_button(tr(TextKey::File), |ui| {
+                    if menu_entry(ui, TextKey::OpenFileDialog, "Ctrl+O", true) {
                         action = Some(Action::OpenFile);
                         ui.close();
                     }
-                    if menu_entry(ui, "Open Folder...", "Ctrl+Shift+O", true) {
+                    if menu_entry(ui, TextKey::OpenFolderDialog, "Ctrl+Shift+O", true) {
                         action = Some(Action::OpenFolder);
                         ui.close();
                     }
-                    if menu_entry(ui, "Open Minecraft Save Folder", "", true) {
+                    if menu_entry(ui, TextKey::OpenMinecraftSaveFolder, "", true) {
                         action = Some(Action::OpenMinecraft);
                         ui.close();
                     }
                     ui.separator();
-                    if menu_entry(ui, "Open in Explorer", "Ctrl+Shift+E", flags.open_explorer) {
+                    if menu_entry(
+                        ui,
+                        TextKey::OpenInExplorer,
+                        "Ctrl+Shift+E",
+                        flags.open_explorer,
+                    ) {
                         action = Some(Action::OpenInExplorer);
                         ui.close();
                     }
                     ui.separator();
-                    if menu_entry(ui, "Save", "Ctrl+S", flags.save) {
+                    if menu_entry(ui, TextKey::Save, "Ctrl+S", flags.save) {
                         action = Some(Action::Save);
                         ui.close();
                     }
-                    if menu_entry(ui, "Refresh", "F5", flags.refresh) {
+                    if menu_entry(ui, TextKey::Refresh, "F5", flags.refresh) {
                         action = Some(Action::Refresh);
                         ui.close();
                     }
                     ui.separator();
-                    ui.menu_button("Recent Files", |ui| {
+                    ui.menu_button(tr(TextKey::RecentFiles), |ui| {
                         for (index, path) in recent_files.iter().enumerate() {
-                            if ui.button(format!("{} {path}", index + 1)).clicked() {
+                            if ui
+                                .button(UI.format(TextKey::RecentPath, &[&(index + 1), &path]))
+                                .clicked()
+                            {
                                 action = Some(Action::OpenPath(vec![path.clone()]));
                                 ui.close();
                             }
                         }
                     });
-                    ui.menu_button("Recent Folders", |ui| {
+                    ui.menu_button(tr(TextKey::RecentFolders), |ui| {
                         for (index, path) in recent_dirs.iter().enumerate() {
-                            if ui.button(format!("{} {path}", index + 1)).clicked() {
+                            if ui
+                                .button(UI.format(TextKey::RecentPath, &[&(index + 1), &path]))
+                                .clicked()
+                            {
                                 action = Some(Action::OpenPath(vec![path.clone()]));
                                 ui.close();
                             }
                         }
                     });
                     ui.separator();
-                    if menu_entry(ui, "Exit", "Alt+F4", true) {
+                    if menu_entry(ui, TextKey::Exit, "Alt+F4", true) {
                         action = Some(Action::Exit);
                         ui.close();
                     }
                 });
 
-                ui.menu_button("Edit", |ui| {
-                    if menu_entry(ui, "Cut", "Ctrl+X", flags.cut) {
+                ui.menu_button(tr(TextKey::Edit), |ui| {
+                    if menu_entry(ui, TextKey::Cut, "Ctrl+X", flags.cut) {
                         action = Some(Action::Cut);
                         ui.close();
                     }
-                    if menu_entry(ui, "Copy", "Ctrl+C", flags.copy) {
+                    if menu_entry(ui, TextKey::Copy, "Ctrl+C", flags.copy) {
                         action = Some(Action::Copy);
                         ui.close();
                     }
-                    if menu_entry(ui, "Paste", "Ctrl+V", flags.paste) {
+                    if menu_entry(ui, TextKey::Paste, "Ctrl+V", flags.paste) {
                         action = Some(Action::Paste);
                         ui.close();
                     }
                     ui.separator();
-                    if menu_entry(ui, "Rename", "Ctrl+R", flags.rename) {
+                    if menu_entry(ui, TextKey::Rename, "Ctrl+R", flags.rename) {
                         action = Some(Action::Rename);
                         ui.close();
                     }
-                    if menu_entry(ui, "Edit Value", "Ctrl+E", flags.edit) {
+                    if menu_entry(ui, TextKey::EditValue, "Ctrl+E", flags.edit) {
                         action = Some(Action::EditValue);
                         ui.close();
                     }
-                    if menu_entry(ui, "Delete", "Delete", flags.delete) {
+                    if menu_entry(ui, TextKey::Delete, "Delete", flags.delete) {
                         action = Some(Action::Delete);
                         ui.close();
                     }
                     ui.separator();
-                    if menu_entry(ui, "Move Up", "Ctrl+Up", flags.move_up) {
+                    if menu_entry(ui, TextKey::MoveUp, "Ctrl+Up", flags.move_up) {
                         action = Some(Action::MoveUp);
                         ui.close();
                     }
-                    if menu_entry(ui, "Move Down", "Ctrl+Down", flags.move_down) {
+                    if menu_entry(ui, TextKey::MoveDown, "Ctrl+Down", flags.move_down) {
                         action = Some(Action::MoveDown);
                         ui.close();
                     }
                 });
 
-                ui.menu_button("View", |ui| {
+                ui.menu_button(tr(TextKey::View), |ui| {
                     // Everything the app draws is in egui points, so one zoom
                     // factor resizes the text, the icons and the spacing
                     // together.  The choice is written to settings.ini.
-                    if menu_entry(ui, "Zoom In", "Ctrl++", ui_scale < settings::MAX_UI_SCALE) {
+                    if menu_entry(
+                        ui,
+                        TextKey::ZoomIn,
+                        "Ctrl++",
+                        ui_scale < settings::MAX_UI_SCALE,
+                    ) {
                         action = Some(Action::ZoomIn);
                         ui.close();
                     }
-                    if menu_entry(ui, "Zoom Out", "Ctrl+-", ui_scale > settings::MIN_UI_SCALE) {
+                    if menu_entry(
+                        ui,
+                        TextKey::ZoomOut,
+                        "Ctrl+-",
+                        ui_scale > settings::MIN_UI_SCALE,
+                    ) {
                         action = Some(Action::ZoomOut);
                         ui.close();
                     }
                     if menu_entry(
                         ui,
-                        "Reset Zoom",
+                        TextKey::ResetZoom,
                         "Ctrl+0",
                         (ui_scale - settings::DEFAULT_UI_SCALE).abs() > 0.0005,
                     ) {
@@ -244,9 +266,9 @@ impl App {
                         let scale = percent as f32 / 100.0;
                         let selected = (ui_scale - scale).abs() < 0.0005;
                         let label = if (scale - settings::DEFAULT_UI_SCALE).abs() < 0.0005 {
-                            format!("{percent}% (Default)")
+                            UI.format(TextKey::DefaultZoom, &[&percent])
                         } else {
-                            format!("{percent}%")
+                            UI.format(TextKey::ZoomPercent, &[&percent])
                         };
                         if ui.selectable_label(selected, label).clicked() {
                             action = Some(Action::SetUiScale(scale));
@@ -255,29 +277,29 @@ impl App {
                     }
                 });
 
-                ui.menu_button("Search", |ui| {
-                    if menu_entry(ui, "Find...", "Ctrl+F", flags.find) {
+                ui.menu_button(tr(TextKey::Search), |ui| {
+                    if menu_entry(ui, TextKey::OpenFind, "Ctrl+F", flags.find) {
                         action = Some(Action::Find);
                         ui.close();
                     }
-                    if menu_entry(ui, "Find Next", "F3", flags.find_next) {
+                    if menu_entry(ui, TextKey::FindNext, "F3", flags.find_next) {
                         action = Some(Action::FindNext);
                         ui.close();
                     }
                     ui.separator();
-                    if menu_entry(ui, "Replace...", "Ctrl+H", true) {
+                    if menu_entry(ui, TextKey::OpenReplace, "Ctrl+H", true) {
                         action = Some(Action::Replace);
                         ui.close();
                     }
                     ui.separator();
-                    if menu_entry(ui, "Chunk Finder...", "", true) {
+                    if menu_entry(ui, TextKey::OpenChunkFinder, "", true) {
                         action = Some(Action::ChunkFinder);
                         ui.close();
                     }
                 });
 
-                ui.menu_button("Help", |ui| {
-                    if menu_entry(ui, "About", "F1", true) {
+                ui.menu_button(tr(TextKey::Help), |ui| {
+                    if menu_entry(ui, TextKey::About, "F1", true) {
                         action = Some(Action::About);
                         ui.close();
                     }
@@ -303,60 +325,60 @@ impl App {
                     ui,
                     icons,
                     "folder-open-document",
-                    "Open NBT Data Source",
+                    TextKey::OpenNBTDataSource,
                     true,
                 ) {
                     action = Some(Action::OpenFile);
                 }
-                if toolbar_button(ui, icons, "folder-open", "Open Folder", true) {
+                if toolbar_button(ui, icons, "folder-open", TextKey::OpenFolder, true) {
                     action = Some(Action::OpenFolder);
                 }
-                if toolbar_button(ui, icons, "disk", "Save All Modified Tags", flags.save) {
+                if toolbar_button(ui, icons, "disk", TextKey::SaveAllModifiedTags, flags.save) {
                     action = Some(Action::Save);
                 }
                 if toolbar_button(
                     ui,
                     icons,
                     "arrow-circle-double-135",
-                    "Refresh Content From Disk",
+                    TextKey::RefreshContentFromDisk,
                     flags.refresh,
                 ) {
                     action = Some(Action::Refresh);
                 }
                 ui.separator();
-                if toolbar_button(ui, icons, "scissors", "Cut", flags.cut) {
+                if toolbar_button(ui, icons, "scissors", TextKey::Cut, flags.cut) {
                     action = Some(Action::Cut);
                 }
-                if toolbar_button(ui, icons, "document-copy", "Copy", flags.copy) {
+                if toolbar_button(ui, icons, "document-copy", TextKey::Copy, flags.copy) {
                     action = Some(Action::Copy);
                 }
-                if toolbar_button(ui, icons, "clipboard-paste", "Paste", flags.paste) {
+                if toolbar_button(ui, icons, "clipboard-paste", TextKey::Paste, flags.paste) {
                     action = Some(Action::Paste);
                 }
                 ui.separator();
-                if toolbar_button(ui, icons, "pencil", "Rename Tag", flags.rename) {
+                if toolbar_button(ui, icons, "pencil", TextKey::RenameTag, flags.rename) {
                     action = Some(Action::Rename);
                 }
-                if toolbar_button(ui, icons, "edit-code", "Edit Tag Value", flags.edit) {
+                if toolbar_button(ui, icons, "edit-code", TextKey::EditTagValue, flags.edit) {
                     action = Some(Action::EditValue);
                 }
-                if toolbar_button(ui, icons, "cross", "Delete Tag", flags.delete) {
+                if toolbar_button(ui, icons, "cross", TextKey::DeleteTag, flags.delete) {
                     action = Some(Action::Delete);
                 }
                 ui.separator();
                 let tooltips = [
-                    "Add Byte Tag",
-                    "Add Short Tag",
-                    "Add Int Tag",
-                    "Add Long Tag",
-                    "Add Float Tag",
-                    "Add Double Tag",
-                    "Add Byte Array Tag",
-                    "Add Int Array Tag",
-                    "Add Long Array Tag",
-                    "Add String Tag",
-                    "Add List Tag",
-                    "Add Compound Tag",
+                    TextKey::AddByteTag,
+                    TextKey::AddShortTag,
+                    TextKey::AddIntTag,
+                    TextKey::AddLongTag,
+                    TextKey::AddFloatTag,
+                    TextKey::AddDoubleTag,
+                    TextKey::AddByteArrayTag,
+                    TextKey::AddIntArrayTag,
+                    TextKey::AddLongArrayTag,
+                    TextKey::AddStringTag,
+                    TextKey::AddListTag,
+                    TextKey::AddCompoundTag,
                 ];
                 let icon_names = [
                     "document-attribute-b",
@@ -384,7 +406,13 @@ impl App {
                     }
                 }
                 ui.separator();
-                if toolbar_button(ui, icons, "binocular", "Find / Find Next", find_next_button) {
+                if toolbar_button(
+                    ui,
+                    icons,
+                    "binocular",
+                    TextKey::FindOrFindNext,
+                    find_next_button,
+                ) {
                     action = Some(Action::FindNext);
                 }
             });

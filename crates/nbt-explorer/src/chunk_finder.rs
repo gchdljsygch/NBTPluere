@@ -4,6 +4,7 @@
 //! stay in sync exactly like the original: editing one field derives the
 //! others, and derived values are shown as placeholders.
 
+use crate::ui_text::{tr, TextKey, UI};
 use eframe::egui::{self, Align};
 use nbt_model::{NodeId, NodeKind, NodeStore};
 
@@ -72,27 +73,45 @@ impl ChunkFinderState {
         let mut outcome = ChunkFinderOutcome::None;
         egui::Modal::new(egui::Id::unique("chunk_finder")).show(ctx, |ui| {
             ui.set_width(470.0);
-            ui.heading("Chunk Finder");
+            ui.heading(tr(TextKey::ChunkFinder));
             ui.add_space(4.0);
             egui::Grid::new("chunk_finder_grid")
                 .num_columns(3)
                 .spacing([8.0, 8.0])
                 .show(ui, |ui| {
-                    group_box(ui, "Region", &mut self.x, &mut self.z, Field::Region);
-                    group_box(ui, "Chunk", &mut self.x, &mut self.z, Field::Chunk);
-                    group_box(ui, "Block", &mut self.x, &mut self.z, Field::Block);
+                    group_box(
+                        ui,
+                        tr(TextKey::Region),
+                        &mut self.x,
+                        &mut self.z,
+                        Field::Region,
+                    );
+                    group_box(
+                        ui,
+                        tr(TextKey::Chunk),
+                        &mut self.x,
+                        &mut self.z,
+                        Field::Chunk,
+                    );
+                    group_box(
+                        ui,
+                        tr(TextKey::Block),
+                        &mut self.x,
+                        &mut self.z,
+                        Field::Block,
+                    );
                     ui.end_row();
                     ui.label("");
                     group_box(
                         ui,
-                        "Local Chunk",
+                        tr(TextKey::LocalChunk),
                         &mut self.x,
                         &mut self.z,
                         Field::LocalChunk,
                     );
                     group_box(
                         ui,
-                        "Local Block",
+                        tr(TextKey::LocalBlock),
                         &mut self.x,
                         &mut self.z,
                         Field::LocalBlock,
@@ -101,11 +120,11 @@ impl ChunkFinderState {
                 });
             ui.add_space(6.0);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr(TextKey::Cancel)).clicked() {
                     outcome = ChunkFinderOutcome::Cancel;
                 }
                 if ui
-                    .add_enabled(self.valid(), egui::Button::new("Find Chunk"))
+                    .add_enabled(self.valid(), egui::Button::new(tr(TextKey::FindChunk)))
                     .clicked()
                 {
                     outcome = ChunkFinderOutcome::Find;
@@ -138,7 +157,7 @@ fn group_box(ui: &mut egui::Ui, title: &str, x: &mut CoordGroup, z: &mut CoordGr
     ui.group(|ui| {
         ui.set_width(142.0);
         ui.label(title);
-        for (label, group) in [("X:", &mut *x), ("Z:", &mut *z)] {
+        for (label, group) in [(tr(TextKey::AxisX), &mut *x), (tr(TextKey::AxisZ), &mut *z)] {
             ui.horizontal(|ui| {
                 ui.label(label);
                 let (text, hint) = field_parts(group, field);
@@ -171,6 +190,10 @@ fn field_parts(group: &mut CoordGroup, field: Field) -> (&mut String, &mut Strin
 
 fn parse_int(text: &str) -> Option<i32> {
     text.trim().parse::<i32>().ok()
+}
+
+fn coordinate_range(start: i32, end: i32) -> String {
+    UI.format(TextKey::CoordinateRange, &[&start, &end])
 }
 
 fn mod_positive(value: i32, modulus: i32) -> i32 {
@@ -236,24 +259,24 @@ fn apply_region(group: &mut CoordGroup, value: &str, primary: bool) {
             apply_block(group, &block.to_string(), false);
         } else {
             let start = chunk * 16;
-            apply_block(group, &format!("({} to {})", start, start + 15), false);
-            apply_local_block(group, "(0 to 15)", false);
+            apply_block(group, &coordinate_range(start, start + 15), false);
+            apply_local_block(group, &coordinate_range(0, 15), false);
         }
     } else {
         let chunk_start = region * 32;
         apply_chunk(
             group,
-            &format!("({} to {})", chunk_start, chunk_start + 31),
+            &coordinate_range(chunk_start, chunk_start + 31),
             false,
         );
         let block_start = region * 32 * 16;
         apply_block(
             group,
-            &format!("({} to {})", block_start, block_start + 511),
+            &coordinate_range(block_start, block_start + 511),
             false,
         );
-        apply_local_chunk(group, "(0 to 31)", false);
-        apply_local_block(group, "(0 to 15)", false);
+        apply_local_chunk(group, &coordinate_range(0, 31), false);
+        apply_local_block(group, &coordinate_range(0, 15), false);
     }
 }
 
@@ -272,8 +295,8 @@ fn apply_chunk(group: &mut CoordGroup, value: &str, primary: bool) {
         apply_block(group, &block.to_string(), false);
     } else {
         let start = chunk * 16;
-        apply_block(group, &format!("({} to {})", start, start + 15), false);
-        apply_local_block(group, "(0 to 15)", false);
+        apply_block(group, &coordinate_range(start, start + 15), false);
+        apply_local_block(group, &coordinate_range(0, 15), false);
     }
 }
 
@@ -307,14 +330,14 @@ fn apply_local_chunk(group: &mut CoordGroup, value: &str, primary: bool) {
             apply_block(group, &block.to_string(), false);
         } else {
             let start = (region * 32 + local_chunk) * 16;
-            apply_block(group, &format!("({} to {})", start, start + 15), false);
-            apply_local_block(group, "(0 to 15)", false);
+            apply_block(group, &coordinate_range(start, start + 15), false);
+            apply_local_block(group, &coordinate_range(0, 15), false);
         }
     } else {
-        apply_region(group, "(ANY)", false);
-        apply_chunk(group, "(ANY)", false);
-        apply_block(group, "(ANY)", false);
-        apply_local_block(group, "(0 to 15)", false);
+        apply_region(group, tr(TextKey::AnyCoordinate), false);
+        apply_chunk(group, tr(TextKey::AnyCoordinate), false);
+        apply_block(group, tr(TextKey::AnyCoordinate), false);
+        apply_local_block(group, &coordinate_range(0, 15), false);
     }
 }
 
@@ -335,9 +358,9 @@ fn apply_local_block(group: &mut CoordGroup, value: &str, primary: bool) {
         let block = region * 32 * 16 + local_chunk * 16 + local_block;
         apply_block(group, &block.to_string(), false);
     } else {
-        apply_region(group, "(ANY)", false);
-        apply_chunk(group, "(ANY)", false);
-        apply_block(group, "(ANY)", false);
+        apply_region(group, tr(TextKey::AnyCoordinate), false);
+        apply_chunk(group, tr(TextKey::AnyCoordinate), false);
+        apply_block(group, tr(TextKey::AnyCoordinate), false);
     }
 }
 

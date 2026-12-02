@@ -123,14 +123,14 @@ fn busy_tree_can_render_while_worker_exclusively_owns_document() {
             .unwrap();
     }
     finish_jobs(&mut app, &ctx);
-    assert_eq!(app.visible[10].display, "Tag9: 0");
+    assert_eq!(app.visible[10].text.render(crate::ui_text::UI), "Tag9: 0");
     let old_rows = app.visible.as_ptr();
     let ui_thread = std::thread::current().id();
     let (release, wait) = std::sync::mpsc::channel();
     let first = app.visible[1].node;
     let idle_frame = render_frame(&mut app, &ctx, 1.0, vec![]);
     app.schedule(
-        "Renaming...",
+        TextKey::UpdatingTree,
         move |store| {
             assert_ne!(std::thread::current().id(), ui_thread);
             wait.recv_timeout(std::time::Duration::from_secs(10))
@@ -140,7 +140,7 @@ fn busy_tree_can_render_while_worker_exclusively_owns_document() {
         |_, renamed| assert!(renamed),
     );
     let busy = app.poll_jobs(&ctx);
-    assert_eq!(busy, Some("Renaming..."));
+    assert_eq!(busy, Some("Updating tree..."));
     for time in [1.01, 1.5] {
         let busy_frame = render_frame(&mut app, &ctx, time, vec![]);
         for label in ["File", "Tag0: 0"] {
@@ -148,7 +148,7 @@ fn busy_tree_can_render_while_worker_exclusively_owns_document() {
             assert_eq!(text_position(&busy_frame, label), Some(idle_position));
         }
         if time < 1.25 {
-            assert!(text_position(&busy_frame, "Renaming...").is_none());
+            assert!(text_position(&busy_frame, "Updating tree...").is_none());
         }
     }
     assert_eq!(old_rows, app.visible.as_ptr());

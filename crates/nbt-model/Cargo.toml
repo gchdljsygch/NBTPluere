@@ -7,5 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+nbt-text.workspace = true
 nbt-format.workspace = true
 parking_lot = "0.12"

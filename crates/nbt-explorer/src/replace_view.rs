@@ -5,13 +5,14 @@
 //! replaces matched tags by adding the replacement tags (or deleting the
 //! matches first).
 
+use crate::ui_text::{breadcrumb_label, tr, TextKey, UI};
 use eframe::egui::{self, Align, Color32, RichText};
 use nbt_model::format::numfmt::{parse_f64, parse_i16, parse_i32, parse_i64};
 use nbt_model::search::{
     GroupRule, NumericOperator, Rule, StringOperator, StringRule, WildcardOperator, WildcardRule,
 };
 use nbt_model::shared::{tag_type, TagValue};
-use nbt_model::{NodeId, NodeStore, SharedTag, TagType};
+use nbt_model::{NodeId, NodeStore, NodeText, SharedTag, TagType};
 
 use crate::hex_editor::{HexEditorState, HexOutcome};
 
@@ -124,7 +125,8 @@ impl ReplaceWindow {
     pub fn show(&mut self, ctx: &egui::Context, store: &NodeStore) -> ReplaceAction {
         let mut open = true;
         let mut action = ReplaceAction::None;
-        egui::Window::new("Find and Replace")
+        egui::Window::new(tr(TextKey::FindAndReplace))
+            .id(egui::Id::unique("find_replace"))
             .open(&mut open)
             .default_size([718.0, 420.0])
             .default_pos([120.0, 120.0])
@@ -137,7 +139,7 @@ impl ReplaceWindow {
                         ui.set_width(340.0);
                         ui.group(|ui| {
                             ui.set_width(330.0);
-                            ui.label(RichText::new("Find").strong());
+                            ui.label(RichText::new(tr(TextKey::Find)).strong());
                             self.show_find_toolbar(ui);
                             self.show_rule_tree(ui);
                         });
@@ -146,28 +148,25 @@ impl ReplaceWindow {
                         ui.set_width(340.0);
                         ui.group(|ui| {
                             ui.set_width(330.0);
-                            ui.label(RichText::new("Replace").strong());
+                            ui.label(RichText::new(tr(TextKey::Replace)).strong());
                             self.show_replace_toolbar(ui);
                             self.show_replacement_tree(ui);
                         });
-                        ui.checkbox(
-                            &mut self.delete_tags,
-                            "Delete matched tags before applying replacements.",
-                        );
+                        ui.checkbox(&mut self.delete_tags, tr(TextKey::DeleteMatchedTags));
                     });
                 });
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr(TextKey::Cancel)).clicked() {
                         action = ReplaceAction::Cancel;
                     }
-                    if ui.button("Replace All").clicked() {
+                    if ui.button(tr(TextKey::ReplaceAll)).clicked() {
                         action = ReplaceAction::ReplaceAll;
                     }
-                    if ui.button("Replace").clicked() {
+                    if ui.button(tr(TextKey::Replace)).clicked() {
                         action = ReplaceAction::Replace;
                     }
-                    if ui.button("Find Next").clicked() {
+                    if ui.button(tr(TextKey::FindNext)).clicked() {
                         action = ReplaceAction::FindNext;
                     }
                 });
@@ -191,9 +190,9 @@ impl ReplaceWindow {
 
     fn show_explorer_bar(&mut self, ui: &mut egui::Ui, store: &NodeStore) {
         ui.horizontal(|ui| {
-            ui.label("Search root:");
+            ui.label(tr(TextKey::SearchRoot));
             let Some(root) = self.search_root else {
-                ui.label("(none)");
+                ui.label(tr(TextKey::NoSearchRoot));
                 return;
             };
             let mut chain = Vec::new();
@@ -207,10 +206,7 @@ impl ReplaceWindow {
                 if index > 0 {
                     ui.label(">");
                 }
-                let mut label = store.node_display(node);
-                if label.chars().count() > 24 {
-                    label = label.chars().take(24).collect::<String>() + "...";
-                }
+                let label = breadcrumb_label(&store.node_text(node), UI);
                 if ui
                     .add(egui::Button::new(label).frame(node != root))
                     .clicked()
@@ -229,72 +225,72 @@ impl ReplaceWindow {
     fn show_find_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             if ui
-                .button("Delete Selected Rule")
-                .on_hover_text("Delete Selected Rule")
+                .button(tr(TextKey::DeleteSelectedRule))
+                .on_hover_text(tr(TextKey::DeleteSelectedRule))
                 .clicked()
             {
                 self.delete_selected_rule();
             }
-            if ui.button("Add Match-All Group").clicked() {
+            if ui.button(tr(TextKey::AddMatchAllGroup)).clicked() {
                 self.add_group(false);
             }
-            if ui.button("Add Match-Any Group").clicked() {
+            if ui.button(tr(TextKey::AddMatchAnyGroup)).clicked() {
                 self.add_group(true);
             }
             if ui
-                .button("Add Any-Type Tag Rule")
-                .on_hover_text("Add Any-Type Tag Rule")
+                .button(tr(TextKey::AddAnyTypeTagRule))
+                .on_hover_text(tr(TextKey::AddAnyTypeTagRule))
                 .clicked()
             {
                 self.begin_rule_editor(RuleKind::Wildcard);
             }
-            for (label, _tag_type, kind) in [
+            for (label, tag_type, kind) in [
                 (
-                    "Add Byte Tag Rule",
+                    tr(TextKey::AddByteTagRule),
                     TagType::Byte,
                     RuleKind::Numeric(TagType::Byte),
                 ),
                 (
-                    "Add Short Tag Rule",
+                    tr(TextKey::AddShortTagRule),
                     TagType::Short,
                     RuleKind::Numeric(TagType::Short),
                 ),
                 (
-                    "Add Int Tag Rule",
+                    tr(TextKey::AddIntTagRule),
                     TagType::Int,
                     RuleKind::Numeric(TagType::Int),
                 ),
                 (
-                    "Add Long Tag Rule",
+                    tr(TextKey::AddLongTagRule),
                     TagType::Long,
                     RuleKind::Numeric(TagType::Long),
                 ),
                 (
-                    "Add Float Tag Rule",
+                    tr(TextKey::AddFloatTagRule),
                     TagType::Float,
                     RuleKind::Float(TagType::Float),
                 ),
                 (
-                    "Add Double Tag Rule",
+                    tr(TextKey::AddDoubleTagRule),
                     TagType::Double,
                     RuleKind::Float(TagType::Double),
                 ),
             ] {
-                let short = label.replace("Add ", "").replace(" Tag Rule", "");
+                let short = tag_type_label(tag_type);
                 if ui.button(short).on_hover_text(label).clicked() {
                     self.begin_rule_editor(kind);
                 }
             }
             if ui
-                .button("Text")
-                .on_hover_text("Add Text Tag Rule")
+                .button(tr(TextKey::Text))
+                .on_hover_text(tr(TextKey::AddTextTagRule))
                 .clicked()
             {
                 self.begin_rule_editor(RuleKind::String);
             }
             if ui
-                .button("Edit Selected Rule")
-                .on_hover_text("Edit Selected Rule")
+                .button(tr(TextKey::EditSelectedRule))
+                .on_hover_text(tr(TextKey::EditSelectedRule))
                 .clicked()
             {
                 self.edit_selected_rule();
@@ -329,7 +325,7 @@ impl ReplaceWindow {
         ui.horizontal(|ui| {
             ui.add_space(depth as f32 * 14.0);
             let is_selected = path.as_slice() == selected;
-            let label = rule.node_display();
+            let label = rule.display_in(UI);
             if ui.selectable_label(is_selected, label).clicked() {
                 *clicked = Some(path.clone());
             }
@@ -463,14 +459,11 @@ impl ReplaceWindow {
         };
         let mut outcome = None;
         let title = match editor.kind {
-            RuleKind::Numeric(tag_type) => {
-                format!("Edit {} Tag Rule", tag_type_label(tag_type))
+            RuleKind::Numeric(tag_type) | RuleKind::Float(tag_type) => {
+                UI.format(TextKey::EditTagRule, &[&tag_type_label(tag_type)])
             }
-            RuleKind::Float(tag_type) => {
-                format!("Edit {} Tag Rule", tag_type_label(tag_type))
-            }
-            RuleKind::String => "Edit String Tag Rule".to_string(),
-            RuleKind::Wildcard => "Edit Wildcard Rule".to_string(),
+            RuleKind::String => tr(TextKey::EditStringTagRule).to_string(),
+            RuleKind::Wildcard => tr(TextKey::EditWildcardRule).to_string(),
         };
         egui::Modal::new(egui::Id::unique("rule_editor")).show(ctx, |ui| {
             ui.set_width(273.0);
@@ -478,15 +471,15 @@ impl ReplaceWindow {
             ui.add_space(4.0);
             ui.group(|ui| {
                 ui.set_width(250.0);
-                ui.label("Rule");
+                ui.label(tr(TextKey::Rule));
                 egui::Grid::new("rule_editor_grid")
                     .num_columns(2)
                     .spacing([8.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label("Tag Name:");
+                        ui.label(tr(TextKey::TagName));
                         ui.add(egui::TextEdit::singleline(&mut editor.name).desired_width(142.0));
                         ui.end_row();
-                        ui.label("Tag Value:");
+                        ui.label(tr(TextKey::TagValue));
                         ui.add(egui::TextEdit::singleline(&mut editor.value).desired_width(142.0));
                         ui.end_row();
                         ui.label("");
@@ -494,13 +487,17 @@ impl ReplaceWindow {
                         let selected = operators
                             .get(editor.operator_index)
                             .copied()
-                            .unwrap_or("Equals");
+                            .unwrap_or(TextKey::Equals);
                         egui::ComboBox::from_id_salt("rule_operator")
-                            .selected_text(selected)
+                            .selected_text(tr(selected))
                             .width(142.0)
                             .show_ui(ui, |ui| {
                                 for (index, label) in operators.iter().enumerate() {
-                                    ui.selectable_value(&mut editor.operator_index, index, *label);
+                                    ui.selectable_value(
+                                        &mut editor.operator_index,
+                                        index,
+                                        tr(*label),
+                                    );
                                 }
                             });
                         ui.end_row();
@@ -511,10 +508,10 @@ impl ReplaceWindow {
             }
             ui.add_space(6.0);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr(TextKey::Cancel)).clicked() {
                     outcome = Some(false);
                 }
-                if ui.button("OK").clicked() {
+                if ui.button(tr(TextKey::Ok)).clicked() {
                     outcome = Some(true);
                 }
             });
@@ -552,7 +549,7 @@ impl ReplaceWindow {
 
     fn show_replace_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Delete Selected Tag").clicked() {
+            if ui.button(tr(TextKey::DeleteSelectedTag)).clicked() {
                 if let Some(index) = self.selected_replacement {
                     if index < self.replacements.len() {
                         self.replacements.remove(index);
@@ -561,20 +558,20 @@ impl ReplaceWindow {
                 }
             }
             for (label, tag_type) in [
-                ("Byte", TagType::Byte),
-                ("Short", TagType::Short),
-                ("Int", TagType::Int),
-                ("Long", TagType::Long),
-                ("Float", TagType::Float),
-                ("Double", TagType::Double),
-                ("Byte Array", TagType::ByteArray),
-                ("Int Array", TagType::IntArray),
-                ("Long Array", TagType::LongArray),
-                ("String", TagType::String),
-                ("List", TagType::List),
-                ("Compound", TagType::Compound),
+                (tr(TextKey::Byte), TagType::Byte),
+                (tr(TextKey::Short), TagType::Short),
+                (tr(TextKey::Int), TagType::Int),
+                (tr(TextKey::Long), TagType::Long),
+                (tr(TextKey::Float), TagType::Float),
+                (tr(TextKey::Double), TagType::Double),
+                (tr(TextKey::ByteArray), TagType::ByteArray),
+                (tr(TextKey::IntArray), TagType::IntArray),
+                (tr(TextKey::LongArray), TagType::LongArray),
+                (tr(TextKey::String), TagType::String),
+                (tr(TextKey::List), TagType::List),
+                (tr(TextKey::Compound), TagType::Compound),
             ] {
-                let text = format!("Add {label} Tag");
+                let text = UI.format(TextKey::AddTypedTag, &[&label]);
                 if ui.button(label).on_hover_text(&text).clicked() {
                     self.tag_create = Some(TagCreateDialog {
                         tag_type,
@@ -584,7 +581,7 @@ impl ReplaceWindow {
                     });
                 }
             }
-            if ui.button("Edit Selected Tag").clicked() {
+            if ui.button(tr(TextKey::EditSelectedTag)).clicked() {
                 if let Some(index) = self.selected_replacement {
                     self.begin_edit_replacement(index);
                 }
@@ -599,15 +596,13 @@ impl ReplaceWindow {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.replacements.is_empty() {
-                    ui.label("(no replacement tags)");
+                    ui.label(tr(TextKey::NoReplacementTags));
                 }
                 for index in 0..self.replacements.len() {
                     let selected = self.selected_replacement == Some(index);
-                    let (name, tag) = {
-                        let replacement = &self.replacements[index];
-                        (replacement.name.clone(), replacement.tag.clone())
-                    };
-                    let label = format!("{}: {}", name, value_display(&tag));
+                    let replacement = &self.replacements[index];
+                    let label =
+                        NodeText::tag(Some(replacement.name.clone()), &replacement.tag).render(UI);
                     let response = ui.selectable_label(selected, label);
                     if response.clicked() {
                         self.selected_replacement = Some(index);
@@ -617,21 +612,21 @@ impl ReplaceWindow {
                         self.begin_edit_replacement(index);
                     }
                     response.context_menu(|ui| {
-                        if ui.button("Edit Value").clicked() {
+                        if ui.button(tr(TextKey::EditValue)).clicked() {
                             self.selected_replacement = Some(index);
                             self.begin_edit_replacement(index);
                             ui.close();
                         }
-                        if ui.button("Rename").clicked() {
+                        if ui.button(tr(TextKey::Rename)).clicked() {
                             self.selected_replacement = Some(index);
                             self.rename_dialog = Some(RenameDialog {
                                 index,
-                                value: name.clone(),
+                                value: self.replacements[index].name.clone(),
                                 error: None,
                             });
                             ui.close();
                         }
-                        if ui.button("Delete").clicked() {
+                        if ui.button(tr(TextKey::Delete)).clicked() {
                             self.replacements.remove(index);
                             self.selected_replacement = None;
                             ui.close();
@@ -716,17 +711,17 @@ impl ReplaceWindow {
         let mut outcome = None;
         egui::Modal::new(egui::Id::unique("replace_tag_create")).show(ctx, |ui| {
             ui.set_width(277.0);
-            ui.heading("Create Tag...");
+            ui.heading(tr(TextKey::CreateTag));
             ui.add_space(4.0);
             egui::Grid::new("replace_tag_create_grid")
                 .num_columns(2)
                 .spacing([8.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label("Name:");
+                    ui.label(tr(TextKey::NameLabel));
                     ui.add(egui::TextEdit::singleline(&mut dialog.name).desired_width(209.0));
                     ui.end_row();
                     if tag_is_sized(dialog.tag_type) {
-                        ui.label("Size:");
+                        ui.label(tr(TextKey::SizeLabel));
                         ui.add(egui::TextEdit::singleline(&mut dialog.size).desired_width(67.0));
                         ui.end_row();
                     }
@@ -736,10 +731,10 @@ impl ReplaceWindow {
             }
             ui.add_space(6.0);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr(TextKey::Cancel)).clicked() {
                     outcome = Some(false);
                 }
-                if ui.button("OK").clicked() {
+                if ui.button(tr(TextKey::Ok)).clicked() {
                     outcome = Some(true);
                 }
             });
@@ -747,9 +742,9 @@ impl ReplaceWindow {
         if let Some(true) = outcome {
             let name = dialog.name.trim().to_string();
             if name.is_empty() {
-                dialog.error = Some("You must provide a nonempty name.".to_string());
+                dialog.error = Some(tr(TextKey::NameRequired).to_string());
             } else if self.replacements.iter().any(|tag| tag.name == name) {
-                dialog.error = Some("Duplicate name provided.".to_string());
+                dialog.error = Some(tr(TextKey::DuplicateName).to_string());
             } else {
                 let mut size = 0usize;
                 let mut valid = true;
@@ -757,7 +752,7 @@ impl ReplaceWindow {
                     match dialog.size.trim().parse::<i32>() {
                         Ok(value) => size = value.max(0) as usize,
                         Err(_) => {
-                            dialog.error = Some("Size must be a valid integer value.".to_string());
+                            dialog.error = Some(tr(TextKey::InvalidSize).to_string());
                             valid = false;
                         }
                     }
@@ -780,7 +775,7 @@ impl ReplaceWindow {
         let mut outcome = None;
         egui::Modal::new(egui::Id::unique("replace_value_edit")).show(ctx, |ui| {
             ui.set_width(220.0);
-            ui.heading("Edit Value...");
+            ui.heading(tr(TextKey::EditValueTitle));
             ui.add_space(4.0);
             ui.add(egui::TextEdit::singleline(&mut dialog.text).desired_width(196.0));
             if let Some(error) = &dialog.error {
@@ -788,10 +783,10 @@ impl ReplaceWindow {
             }
             ui.add_space(6.0);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr(TextKey::Cancel)).clicked() {
                     outcome = Some(false);
                 }
-                if ui.button("OK").clicked() {
+                if ui.button(tr(TextKey::Ok)).clicked() {
                     outcome = Some(true);
                 }
             });
@@ -823,7 +818,7 @@ impl ReplaceWindow {
         let mut outcome = None;
         egui::Modal::new(egui::Id::unique("replace_rename")).show(ctx, |ui| {
             ui.set_width(220.0);
-            ui.heading("Edit Name...");
+            ui.heading(tr(TextKey::EditName));
             ui.add_space(4.0);
             ui.add(egui::TextEdit::singleline(&mut dialog.value).desired_width(196.0));
             if let Some(error) = &dialog.error {
@@ -831,10 +826,10 @@ impl ReplaceWindow {
             }
             ui.add_space(6.0);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr(TextKey::Cancel)).clicked() {
                     outcome = Some(false);
                 }
-                if ui.button("OK").clicked() {
+                if ui.button(tr(TextKey::Ok)).clicked() {
                     outcome = Some(true);
                 }
             });
@@ -843,14 +838,14 @@ impl ReplaceWindow {
             Some(true) => {
                 let name = dialog.value.trim().to_string();
                 if name.is_empty() {
-                    dialog.error = Some("You must provide a nonempty name.".to_string());
+                    dialog.error = Some(tr(TextKey::NameRequired).to_string());
                 } else if self
                     .replacements
                     .iter()
                     .enumerate()
                     .any(|(index, tag)| index != dialog.index && tag.name == name)
                 {
-                    dialog.error = Some("Duplicate name provided.".to_string());
+                    dialog.error = Some(tr(TextKey::DuplicateName).to_string());
                 } else {
                     let index = dialog.index;
                     if let Some(replacement) = self.replacements.get_mut(index) {
@@ -883,20 +878,16 @@ impl ReplaceWindow {
     }
 }
 
-fn value_display(tag: &SharedTag) -> String {
-    nbt_model::store::tag_display("", tag)
-}
-
 fn tag_type_label(tag_type: TagType) -> &'static str {
     match tag_type {
-        TagType::Byte => "Byte",
-        TagType::Short => "Short",
-        TagType::Int => "Int",
-        TagType::Long => "Long",
-        TagType::Float => "Float",
-        TagType::Double => "Double",
-        TagType::String => "String",
-        _ => "Tag",
+        TagType::Byte => tr(TextKey::Byte),
+        TagType::Short => tr(TextKey::Short),
+        TagType::Int => tr(TextKey::Int),
+        TagType::Long => tr(TextKey::Long),
+        TagType::Float => tr(TextKey::Float),
+        TagType::Double => tr(TextKey::Double),
+        TagType::String => tr(TextKey::String),
+        _ => tr(TextKey::Tag),
     }
 }
 
@@ -960,21 +951,25 @@ fn wildcard_operator(index: usize) -> WildcardOperator {
     }
 }
 
-fn operator_labels(kind: RuleKind) -> &'static [&'static str] {
+fn operator_labels(kind: RuleKind) -> &'static [TextKey] {
     match kind {
-        RuleKind::Numeric(_) | RuleKind::Float(_) => {
-            &["Equals", "NotEquals", "GreaterThan", "LessThan", "Any"]
-        }
-        RuleKind::String => &[
-            "Equals",
-            "NotEquals",
-            "Contains",
-            "NotContains",
-            "StartsWith",
-            "EndsWith",
-            "Any",
+        RuleKind::Numeric(_) | RuleKind::Float(_) => &[
+            TextKey::Equals,
+            TextKey::NotEquals,
+            TextKey::GreaterThan,
+            TextKey::LessThan,
+            TextKey::Any,
         ],
-        RuleKind::Wildcard => &["Equals", "NotEquals", "Any"],
+        RuleKind::String => &[
+            TextKey::Equals,
+            TextKey::NotEquals,
+            TextKey::Contains,
+            TextKey::NotContains,
+            TextKey::StartsWith,
+            TextKey::EndsWith,
+            TextKey::Any,
+        ],
+        RuleKind::Wildcard => &[TextKey::Equals, TextKey::NotEquals, TextKey::Any],
     }
 }
 
@@ -982,9 +977,9 @@ fn build_rule(editor: &mut RuleEditor) -> Option<Rule> {
     if editor.name.is_empty() {
         editor.error = Some(
             if matches!(editor.kind, RuleKind::Numeric(_) | RuleKind::Float(_)) {
-                "Rule missing name or value".to_string()
+                tr(TextKey::RuleMissingNameOrValue).to_string()
             } else {
-                "Rule missing name".to_string()
+                tr(TextKey::RuleMissingName).to_string()
             },
         );
         return None;
@@ -996,7 +991,7 @@ fn build_rule(editor: &mut RuleEditor) -> Option<Rule> {
                 let parsed = parse_i64(&editor.value)
                     .or_else(|| parse_f64(&editor.value).map(|value| value as i64));
                 let Some(value) = parsed else {
-                    editor.error = Some("Rule missing name or value".to_string());
+                    editor.error = Some(tr(TextKey::RuleMissingNameOrValue).to_string());
                     return None;
                 };
                 return Some(Rule::integral(
@@ -1012,7 +1007,7 @@ fn build_rule(editor: &mut RuleEditor) -> Option<Rule> {
             let operator = numeric_operator(editor.operator_index);
             if operator != NumericOperator::Any {
                 let Some(value) = parse_f64(&editor.value) else {
-                    editor.error = Some("Rule missing name or value".to_string());
+                    editor.error = Some(tr(TextKey::RuleMissingNameOrValue).to_string());
                     return None;
                 };
                 return Some(Rule::float(tag_type, editor.name.clone(), operator, value));
@@ -1121,50 +1116,53 @@ fn array_tag_value(tag: &SharedTag, bytes: &[u8]) -> Option<TagValue> {
 }
 
 fn apply_value_text(tag: &SharedTag, text: &str) -> Result<(), String> {
-    const FORMAT: &str = "The value is formatted incorrectly for the given type.";
-    const RANGE: &str = "The value is outside the acceptable range for the given type.";
     let mut borrowed = tag.borrow_mut();
     match &mut *borrowed {
         TagValue::Byte(value) => {
-            let parsed: i8 =
-                text.trim()
-                    .parse()
-                    .map_err(|error: std::num::ParseIntError| match error.kind() {
-                        std::num::IntErrorKind::PosOverflow
-                        | std::num::IntErrorKind::NegOverflow => RANGE.to_string(),
-                        _ => FORMAT.to_string(),
-                    })?;
+            let parsed: i8 = text
+                .trim()
+                .parse()
+                .map_err(|error: std::num::ParseIntError| match error.kind() {
+                    std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
+                        tr(TextKey::ValueOutOfRange).to_string()
+                    }
+                    _ => tr(TextKey::InvalidValueFormat).to_string(),
+                })?;
             *value = parsed as u8;
         }
         TagValue::Short(value) => {
-            *value = parse_i16(text).ok_or(FORMAT.to_string())?;
+            *value = parse_i16(text).ok_or(tr(TextKey::InvalidValueFormat).to_string())?;
         }
         TagValue::Int(value) => {
-            *value = parse_i32(text).ok_or(FORMAT.to_string())?;
+            *value = parse_i32(text).ok_or(tr(TextKey::InvalidValueFormat).to_string())?;
         }
         TagValue::Long(value) => {
-            *value = parse_i64(text).ok_or(FORMAT.to_string())?;
+            *value = parse_i64(text).ok_or(tr(TextKey::InvalidValueFormat).to_string())?;
         }
         TagValue::Float(value) => {
             *value = nbt_model::format::numfmt::parse_f32_checked(text).map_err(
                 |error| match error {
-                    nbt_model::format::numfmt::FloatParseError::Overflow => RANGE.to_string(),
-                    _ => FORMAT.to_string(),
+                    nbt_model::format::numfmt::FloatParseError::Overflow => {
+                        tr(TextKey::ValueOutOfRange).to_string()
+                    }
+                    _ => tr(TextKey::InvalidValueFormat).to_string(),
                 },
             )?;
         }
         TagValue::Double(value) => {
             *value = nbt_model::format::numfmt::parse_f64_checked(text).map_err(
                 |error| match error {
-                    nbt_model::format::numfmt::FloatParseError::Overflow => RANGE.to_string(),
-                    _ => FORMAT.to_string(),
+                    nbt_model::format::numfmt::FloatParseError::Overflow => {
+                        tr(TextKey::ValueOutOfRange).to_string()
+                    }
+                    _ => tr(TextKey::InvalidValueFormat).to_string(),
                 },
             )?;
         }
         TagValue::String(value) => {
             *value = text.to_string();
         }
-        _ => return Err(FORMAT.to_string()),
+        _ => return Err(tr(TextKey::InvalidValueFormat).to_string()),
     }
     Ok(())
 }

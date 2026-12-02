@@ -12,6 +12,7 @@ mod tree;
 
 use crate::dialogs::MessageBoxState;
 use crate::replace_view::ReplaceWindow;
+use crate::ui_text::TextKey;
 use crate::{icons, settings};
 use actions::Action;
 use documents::Pending;
@@ -122,7 +123,7 @@ impl eframe::App for App {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if self.message.is_none() {
-                self.confirm("Close anyway?", Pending::Exit);
+                self.confirm(TextKey::ConfirmClose, Pending::Exit);
             }
         }
 

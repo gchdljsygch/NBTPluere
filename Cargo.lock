@@ -1045,6 +1045,7 @@ dependencies = [
  "image",
  "nbt-format",
  "nbt-model",
+ "nbt-text",
  "rfd",
 ]
 
@@ -1061,8 +1062,13 @@ name = "nbt-model"
 version = "1.0.0"
 dependencies = [
  "nbt-format",
+ "nbt-text",
  "parking_lot",
 ]
+
+[[package]]
+name = "nbt-text"
+version = "1.0.0"
 
 [[package]]
 name = "nbt-util"

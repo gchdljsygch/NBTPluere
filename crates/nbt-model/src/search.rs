@@ -7,6 +7,7 @@
 
 use nbt_format::numfmt::{parse_f64, parse_i64};
 use nbt_format::TagType;
+use nbt_text::{I18n, Key};
 
 use crate::shared::{tag_type, SharedTag, TagValue};
 use crate::store::{NodeId, NodeStore};
@@ -22,12 +23,16 @@ pub enum NumericOperator {
 
 impl NumericOperator {
     pub fn as_str(self) -> &'static str {
+        self.label(I18n::default())
+    }
+
+    fn label(self, i18n: I18n) -> &'static str {
         match self {
             NumericOperator::Equals => "=",
             NumericOperator::NotEquals => "!=",
             NumericOperator::GreaterThan => ">",
             NumericOperator::LessThan => "<",
-            NumericOperator::Any => "ANY",
+            NumericOperator::Any => i18n.text(Key::OperatorAny),
         }
     }
 }
@@ -45,14 +50,18 @@ pub enum StringOperator {
 
 impl StringOperator {
     pub fn as_str(self) -> &'static str {
+        self.label(I18n::default())
+    }
+
+    fn label(self, i18n: I18n) -> &'static str {
         match self {
             StringOperator::Equals => "=",
             StringOperator::NotEquals => "!=",
-            StringOperator::Contains => "Contains",
-            StringOperator::NotContains => "Does not Contain",
-            StringOperator::StartsWith => "Begins With",
-            StringOperator::EndsWith => "Ends With",
-            StringOperator::Any => "ANY",
+            StringOperator::Contains => i18n.text(Key::Contains),
+            StringOperator::NotContains => i18n.text(Key::OperatorNotContains),
+            StringOperator::StartsWith => i18n.text(Key::OperatorStartsWith),
+            StringOperator::EndsWith => i18n.text(Key::OperatorEndsWith),
+            StringOperator::Any => i18n.text(Key::OperatorAny),
         }
     }
 }
@@ -66,10 +75,14 @@ pub enum WildcardOperator {
 
 impl WildcardOperator {
     pub fn as_str(self) -> &'static str {
+        self.label(I18n::default())
+    }
+
+    fn label(self, i18n: I18n) -> &'static str {
         match self {
             WildcardOperator::Equals => "=",
             WildcardOperator::NotEquals => "!=",
-            WildcardOperator::Any => "ANY",
+            WildcardOperator::Any => i18n.text(Key::OperatorAny),
         }
     }
 }
@@ -177,55 +190,41 @@ impl Rule {
 
     /// `SearchRule.NodeDisplay`
     pub fn node_display(&self) -> String {
-        match self {
-            Rule::Union(_) => "Match Any".to_string(),
-            Rule::Intersect(_) => "Match All".to_string(),
-            Rule::Root(_) => "Search Rules".to_string(),
-            Rule::Byte(rule) | Rule::Short(rule) | Rule::Int(rule) | Rule::Long(rule) => {
-                format!(
-                    "{} {} {}",
-                    rule.name,
-                    rule.operator.as_str(),
-                    if rule.operator != NumericOperator::Any {
-                        rule.value.to_string()
-                    } else {
-                        String::new()
-                    }
-                )
-            }
-            Rule::Float(rule) | Rule::Double(rule) => {
-                format!(
-                    "{} {} {}",
-                    rule.name,
-                    rule.operator.as_str(),
-                    if rule.operator != NumericOperator::Any {
-                        nbt_format::numfmt::format_g_f64(rule.value)
-                    } else {
-                        String::new()
-                    }
-                )
-            }
-            Rule::String(rule) => format!(
-                "{} {} {}",
-                rule.name,
-                rule.operator.as_str(),
-                if rule.operator != StringOperator::Any {
-                    format!("\"{}\"", rule.value)
-                } else {
-                    String::new()
-                }
+        self.display_in(I18n::default())
+    }
+
+    pub fn display_in(&self, i18n: I18n) -> String {
+        let (name, operator, value) = match self {
+            Rule::Union(_) => return i18n.text(Key::MatchAny).to_owned(),
+            Rule::Intersect(_) => return i18n.text(Key::MatchAll).to_owned(),
+            Rule::Root(_) => return i18n.text(Key::SearchRules).to_owned(),
+            Rule::Byte(rule) | Rule::Short(rule) | Rule::Int(rule) | Rule::Long(rule) => (
+                &rule.name,
+                rule.operator.label(i18n),
+                (rule.operator != NumericOperator::Any).then(|| rule.value.to_string()),
             ),
-            Rule::Wildcard(rule) => format!(
-                "{} {} {}",
-                rule.name,
-                rule.operator.as_str(),
-                if rule.operator != WildcardOperator::Any {
-                    rule.value.clone()
-                } else {
-                    String::new()
-                }
+            Rule::Float(rule) | Rule::Double(rule) => (
+                &rule.name,
+                rule.operator.label(i18n),
+                (rule.operator != NumericOperator::Any)
+                    .then(|| nbt_format::numfmt::format_g_f64(rule.value)),
             ),
-        }
+            Rule::String(rule) => (
+                &rule.name,
+                rule.operator.label(i18n),
+                (rule.operator != StringOperator::Any)
+                    .then(|| i18n.format(Key::QuotedValue, &[&rule.value])),
+            ),
+            Rule::Wildcard(rule) => (
+                &rule.name,
+                rule.operator.label(i18n),
+                (rule.operator != WildcardOperator::Any).then(|| rule.value.clone()),
+            ),
+        };
+        i18n.format(
+            Key::RuleExpression,
+            &[name, &operator, &value.as_deref().unwrap_or_default()],
+        )
     }
 
     pub fn is_group(&self) -> bool {
@@ -534,6 +533,17 @@ pub fn matches_name_value(
     name_filter: Option<&str>,
     value_filter: Option<&str>,
 ) -> bool {
+    matches_name_value_in(store, node, name_filter, value_filter, I18n::default())
+}
+
+/// Match literal names and the same localized label displayed in the tree.
+pub fn matches_name_value_in(
+    store: &NodeStore,
+    node: NodeId,
+    name_filter: Option<&str>,
+    value_filter: Option<&str>,
+    i18n: I18n,
+) -> bool {
     let mut name_ok = name_filter.is_none();
     let mut value_ok = value_filter.is_none();
 
@@ -543,7 +553,7 @@ pub fn matches_name_value(
         }
     }
     if let Some(filter) = value_filter {
-        let display = store.node_display(node);
+        let display = store.node_text(node).render(i18n);
         value_ok = contains_ignore_case(&display, filter);
     }
     name_ok && value_ok
