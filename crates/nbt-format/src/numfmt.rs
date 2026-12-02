@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn parse_f32_overflow() {
         assert_eq!(parse_f32("3.5e38"), None);
-        assert_eq!(parse_f32("3.4e38").is_some(), true);
+        assert!(parse_f32("3.4e38").is_some());
     }
 
     #[test]

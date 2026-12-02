@@ -173,7 +173,7 @@ mod tests {
     fn defaults_to_a_larger_interface() {
         let settings = Settings::default();
         assert_eq!(settings.ui_scale, DEFAULT_UI_SCALE);
-        assert!(DEFAULT_UI_SCALE > 1.0);
+        assert!(settings.ui_scale > 1.0);
     }
 
     #[test]

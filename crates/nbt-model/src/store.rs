@@ -406,9 +406,7 @@ impl NodeStore {
 
     /// `CompoundTagContainer.GetTagName(tag)` (or list index as text).
     pub fn tag_key_for(&self, tag: &SharedTag) -> Option<String> {
-        let Some(id) = self.find_node_for_tag(tag) else {
-            return None;
-        };
+        let id = self.find_node_for_tag(tag)?;
         if let Some(parent) = self.parent(id) {
             if let Some(compound) = self.compound_tag(parent) {
                 if let TagValue::Compound(map) = &*compound.borrow() {
@@ -1096,7 +1094,7 @@ impl NodeStore {
                 }
                 if let Some(list) = self.list_tag(id) {
                     if let TagValue::List(list) = &*list.borrow() {
-                        if list.len() > 0 {
+                        if !list.is_empty() {
                             return list.value_type == tag_type;
                         }
                         return tag_type != TagType::End;

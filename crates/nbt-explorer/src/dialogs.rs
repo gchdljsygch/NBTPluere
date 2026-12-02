@@ -4,6 +4,10 @@
 //! buttons and return an [`Outcome`]; the application validates and applies the
 //! result, showing the original `MessageBox` strings on failure.
 
+use nbt_model::shared::{SharedCell, TagValue};
+use nbt_model::SharedTag;
+use std::sync::Arc;
+
 use eframe::egui::{self, Align, Key, Layout, RichText};
 
 use nbt_model::TagType;
@@ -378,4 +382,25 @@ impl MessageBoxState {
         }
         outcome
     }
+}
+
+pub(crate) fn create_tag_value(tag_type: TagType, size: usize) -> SharedTag {
+    let value = match tag_type {
+        TagType::Byte => TagValue::Byte(0),
+        TagType::ByteArray => TagValue::ByteArray(vec![0; size]),
+        TagType::Compound => TagValue::Compound(nbt_model::SharedCompound::new()),
+        TagType::Double => TagValue::Double(0.0),
+        TagType::Float => TagValue::Float(0.0),
+        TagType::Int => TagValue::Int(0),
+        TagType::IntArray => TagValue::IntArray(vec![0; size]),
+        TagType::List => TagValue::List(nbt_model::SharedList::new(TagType::Byte)),
+        TagType::Long => TagValue::Long(0),
+        TagType::LongArray => TagValue::LongArray(vec![0; size]),
+        TagType::Short => TagValue::Short(0),
+        TagType::String => TagValue::String(String::new()),
+        // CreateNodeForm.CreateTag has no TAG_SHORT_ARRAY case and falls
+        // through to a byte node (no toolbar button reaches this path).
+        TagType::ShortArray | TagType::End => TagValue::Byte(0),
+    };
+    Arc::new(SharedCell::new(value))
 }

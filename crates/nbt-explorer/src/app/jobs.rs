@@ -1,7 +1,11 @@
 //! Only the worker or the UI owns the live arena at any given time. Jobs are
 //! dispatched between frames, so widgets never observe a half-applied edit.
-use super::{App, NodeStore, VisibleRow};
+use super::{
+    tree::{visible_rows, VisibleRow},
+    App,
+};
 use eframe::egui;
+use nbt_model::NodeStore;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver};
@@ -74,7 +78,7 @@ impl App {
         std::thread::spawn(move || {
             let result = catch_unwind(AssertUnwindSafe(|| {
                 let finish = work(&mut store);
-                let rows = (store.revision() != revision).then(|| super::visible_rows(&store));
+                let rows = (store.revision() != revision).then(|| visible_rows(&store));
                 (rows, finish)
             }));
             let (rows, finish) = result.unwrap_or_else(|_| {

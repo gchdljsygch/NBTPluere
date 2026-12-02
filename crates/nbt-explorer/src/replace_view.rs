@@ -13,7 +13,7 @@ use nbt_model::search::{
 use nbt_model::shared::{tag_type, TagValue};
 use nbt_model::{NodeId, NodeStore, SharedTag, TagType};
 
-use crate::hex_editor::{text_to_raw, HexEditorState, HexOutcome};
+use crate::hex_editor::{HexEditorState, HexOutcome};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RuleKind {
@@ -345,10 +345,9 @@ impl ReplaceWindow {
 
     fn add_group(&mut self, union: bool) {
         let parent_path = self.selected_rule.clone();
-        if get_rule(&self.rules, &parent_path)
+        if !get_rule(&self.rules, &parent_path)
             .map(|rule| rule.is_group())
             .unwrap_or(false)
-            == false
         {
             return;
         }
@@ -367,10 +366,9 @@ impl ReplaceWindow {
 
     fn begin_rule_editor(&mut self, kind: RuleKind) {
         let parent_path = self.selected_rule.clone();
-        if get_rule(&self.rules, &parent_path)
+        if !get_rule(&self.rules, &parent_path)
             .map(|rule| rule.is_group())
             .unwrap_or(false)
-            == false
         {
             return;
         }
@@ -765,7 +763,7 @@ impl ReplaceWindow {
                     }
                 }
                 if valid {
-                    let tag = crate::create_tag_value(dialog.tag_type, size);
+                    let tag = crate::dialogs::create_tag_value(dialog.tag_type, size);
                     self.replacements.push(ReplacementTag { name, tag });
                     self.tag_create = None;
                 }
@@ -874,14 +872,8 @@ impl ReplaceWindow {
             HexOutcome::None => {}
             HexOutcome::Cancel => self.array_edit = None,
             HexOutcome::Ok => {
-                let index = dialog.index;
-                let widget = dialog.hex.tab;
-                let mut bytes = dialog.hex.bytes.clone();
-                if widget == crate::hex_editor::HexTab::Text {
-                    bytes = text_to_raw(&dialog.hex.text, dialog.hex.bytes_per_elem);
-                }
-                if let Some(replacement) = self.replacements.get(index) {
-                    if let Some(value) = array_tag_value(&replacement.tag, &bytes) {
+                if let Some(replacement) = self.replacements.get(dialog.index) {
+                    if let Some(value) = array_tag_value(&replacement.tag, &dialog.hex.bytes) {
                         *replacement.tag.borrow_mut() = value;
                     }
                 }

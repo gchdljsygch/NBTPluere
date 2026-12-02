@@ -517,7 +517,7 @@ fn file_type_registry_behaviour() {
     let path = write_sample(&dir, "custom.bin");
     let mut store = NodeStore::new();
     // Unknown extension: fallback NBT detection.
-    let failures = store.open_paths(&[path.clone()]);
+    let failures = store.open_paths(std::slice::from_ref(&path));
     assert_eq!(failures, 0);
     assert!(matches!(
         store.kind(store.roots()[0]),

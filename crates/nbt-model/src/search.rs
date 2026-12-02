@@ -270,12 +270,11 @@ impl Rule {
 }
 
 fn get_child(store: &NodeStore, container: NodeId, name: &str) -> Option<NodeId> {
-    for &child in store.children(container) {
-        if store.node_name(child).as_deref() == Some(name) {
-            return Some(child);
-        }
-    }
-    None
+    store
+        .children(container)
+        .iter()
+        .find(|&&child| store.node_name(child).as_deref() == Some(name))
+        .copied()
 }
 
 fn lookup_tag(store: &NodeStore, container: NodeId, name: &str) -> Option<SharedTag> {
@@ -656,7 +655,7 @@ mod tests {
             operator: WildcardOperator::Any,
         });
         let mut matched = Vec::new();
-        assert!(matches_rule(&mut store, root, &rule, &mut matched));
+        assert!(matches_rule(&store, root, &rule, &mut matched));
         assert_eq!(matched.len(), 1);
     }
 }

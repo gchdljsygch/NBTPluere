@@ -117,9 +117,9 @@ fn split_path_root(path: &str) -> (String, &str) {
         }
         return (path.to_string(), "");
     }
-    if path.starts_with('/') {
+    if let Some(rest) = path.strip_prefix('/') {
         // POSIX absolute path: the root is "/".
-        return ("/".to_string(), &path[1..]);
+        return ("/".to_string(), rest);
     }
     (String::new(), path)
 }

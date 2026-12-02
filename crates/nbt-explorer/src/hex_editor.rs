@@ -10,13 +10,13 @@ use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Pos2, Rect, Sense,
 use nbt_model::NodeId;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum HexTab {
+enum HexTab {
     Text,
     Hex,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum CaretArea {
+enum CaretArea {
     HexHigh,
     HexLow,
     Ascii,
@@ -30,20 +30,18 @@ pub enum HexOutcome {
 
 pub struct HexEditorState {
     pub tag_node: NodeId,
-    pub title: String,
-    pub bytes_per_elem: usize,
+    title: String,
+    bytes_per_elem: usize,
     pub bytes: Vec<u8>,
-    pub text: String,
-    pub tab: HexTab,
-    pub modified: bool,
+    text: String,
+    tab: HexTab,
 
-    pub caret: usize,
-    pub anchor: Option<usize>,
-    pub area: CaretArea,
-    pub insert_mode: bool,
+    caret: usize,
+    anchor: Option<usize>,
+    area: CaretArea,
+    insert_mode: bool,
 
     text_cursor: usize,
-    last_line_count: usize,
 }
 
 impl HexEditorState {
@@ -69,13 +67,11 @@ impl HexEditorState {
             } else {
                 HexTab::Hex
             },
-            modified: false,
             caret: 0,
             anchor: None,
             area: CaretArea::HexHigh,
             insert_mode: false,
             text_cursor: 0,
-            last_line_count: 0,
         }
     }
 
@@ -101,11 +97,9 @@ impl HexEditorState {
             self.bytes.drain(start..=end);
             self.caret = start.min(self.bytes.len().saturating_sub(1));
             self.anchor = None;
-            self.modified = true;
         } else if self.caret < self.bytes.len() {
             self.bytes.remove(self.caret);
             self.caret = self.caret.min(self.bytes.len().saturating_sub(1));
-            self.modified = true;
         }
     }
 
@@ -122,7 +116,6 @@ impl HexEditorState {
                 self.caret = at + data.len().saturating_sub(1);
             }
         }
-        self.modified = true;
     }
 
     fn write_bytes(&mut self, data: &[u8]) {
@@ -133,7 +126,6 @@ impl HexEditorState {
         if self.bytes.is_empty() {
             self.bytes.extend_from_slice(data);
             self.caret = self.bytes.len().saturating_sub(1);
-            self.modified = true;
             return;
         }
         let at = self.caret.min(self.bytes.len().saturating_sub(1));
@@ -146,7 +138,6 @@ impl HexEditorState {
             }
         }
         self.caret = at + data.len().saturating_sub(1);
-        self.modified = true;
     }
 
     fn select_all(&mut self) {
@@ -191,23 +182,18 @@ impl HexEditorState {
                 if ui
                     .selectable_label(self.tab == HexTab::Text, "Text View")
                     .clicked()
+                    && self.tab != HexTab::Text
                 {
-                    if self.tab != HexTab::Text {
-                        self.tab = HexTab::Text;
-                        // TextView.SetRawData triggers TextChanged and marks
-                        // the editor modified, exactly like the original.
-                        self.text = raw_to_text(&self.bytes, self.bytes_per_elem);
-                        self.modified = true;
-                    }
+                    self.tab = HexTab::Text;
+                    self.text = raw_to_text(&self.bytes, self.bytes_per_elem);
                 }
                 if ui
                     .selectable_label(self.tab == HexTab::Hex, "Hex View")
                     .clicked()
+                    && self.tab != HexTab::Hex
                 {
-                    if self.tab != HexTab::Hex {
-                        self.bytes = text_to_raw(&self.text, self.bytes_per_elem);
-                        self.tab = HexTab::Hex;
-                    }
+                    self.bytes = text_to_raw(&self.text, self.bytes_per_elem);
+                    self.tab = HexTab::Hex;
                 }
             });
             ui.separator();
@@ -259,11 +245,7 @@ impl HexEditorState {
                     .desired_rows(14)
                     .show(ui)
             });
-        let response = output.inner;
-        if response.response.changed() {
-            self.modified = true;
-        }
-        if let Some(range) = response.cursor_range {
+        if let Some(range) = output.inner.cursor_range {
             self.text_cursor = range.primary.index.0;
         }
     }
@@ -272,8 +254,7 @@ impl HexEditorState {
         let font = FontId::monospace(12.0);
         let char_width = 7.2_f32;
         let line_height = 17.0;
-        let total_lines = (self.bytes.len() + 15) / 16;
-        self.last_line_count = total_lines;
+        let total_lines = self.bytes.len().div_ceil(16);
 
         let response = egui::ScrollArea::vertical()
             .max_height(263.0)
@@ -432,7 +413,6 @@ impl HexEditorState {
                         if let Some((start, end)) = self.selection() {
                             self.bytes.drain(start..=end);
                             self.anchor = None;
-                            self.modified = true;
                             ui.close();
                         }
                     }
@@ -575,7 +555,6 @@ impl HexEditorState {
                     } else {
                         self.bytes[index] = code as u8;
                     }
-                    self.modified = true;
                     self.caret = (self.caret + 1).min(self.bytes.len().saturating_sub(1));
                 }
             }
@@ -596,7 +575,6 @@ impl HexEditorState {
                             self.caret = (self.caret + 1).min(self.bytes.len() - 1);
                         }
                     }
-                    self.modified = true;
                 }
             }
         }
@@ -605,11 +583,7 @@ impl HexEditorState {
     fn show_status(&mut self, ui: &mut egui::Ui) {
         match self.tab {
             HexTab::Hex => {
-                let element = if self.bytes_per_elem == 0 {
-                    0
-                } else {
-                    self.caret / self.bytes_per_elem
-                };
+                let element = self.caret.checked_div(self.bytes_per_elem).unwrap_or(0);
                 ui.horizontal(|ui| {
                     ui.monospace(format!("0x{:04X}", self.caret));
                     ui.monospace(format!("Element {element}"));
@@ -660,7 +634,6 @@ impl HexEditorState {
         self.text = raw_to_text(&imported, self.bytes_per_elem);
         self.caret = 0;
         self.anchor = None;
-        self.modified = true;
     }
 
     fn export(&mut self) {
@@ -752,7 +725,7 @@ fn element_index_at(text: &str, char_index: usize) -> usize {
 
 /// `HexEditor.RawToText` — signed values, two spaces between elements and a
 /// line break every 16/8/4/2 elements depending on element size.
-pub fn raw_to_text(data: &[u8], bytes_per_elem: usize) -> String {
+fn raw_to_text(data: &[u8], bytes_per_elem: usize) -> String {
     let elements_per_line = match bytes_per_elem {
         1 => 16,
         2 => 8,
@@ -799,7 +772,7 @@ pub fn raw_to_text(data: &[u8], bytes_per_elem: usize) -> String {
 }
 
 /// `HexEditor.TextToRaw` — parses whitespace separated signed numbers.
-pub fn text_to_raw(text: &str, bytes_per_elem: usize) -> Vec<u8> {
+fn text_to_raw(text: &str, bytes_per_elem: usize) -> Vec<u8> {
     let items: Vec<&str> = text.split_whitespace().collect();
     let mut data = vec![0u8; bytes_per_elem * items.len()];
     for (item_index, item) in items.iter().enumerate() {
