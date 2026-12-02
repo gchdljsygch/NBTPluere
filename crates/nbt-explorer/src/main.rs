@@ -17,7 +17,9 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use eframe::egui::{self, Align, Color32, FontId, Key, Pos2, Rect, Sense, Vec2};
+use eframe::egui::{
+    self, emath::GuiRounding, Align, Color32, FontId, Key, Pos2, Rect, Sense, Vec2,
+};
 use nbt_model::format::numfmt::{parse_f32_checked, parse_f64_checked, FloatParseError};
 use nbt_model::search;
 use nbt_model::shared::{deserialize_tag_from_bytes, serialize_tag_to_bytes, tag_type, TagValue};
@@ -36,6 +38,12 @@ use replace_view::{ReplaceAction, ReplaceWindow};
 
 const APP_TITLE: &str = "NBTExplorer";
 const ROW_HEIGHT: f32 = 18.0;
+/// Left padding of a tree row, before the depth indentation.
+const TREE_ROW_PADDING: f32 = 4.0;
+/// Indent added by one tree depth level; also the width of the expander gutter.
+const TREE_INDENT: f32 = 14.0;
+/// Side length of the `+`/`−` expander box drawn for expandable rows.
+const TREE_EXPANDER_SIZE: f32 = 9.0;
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -868,6 +876,46 @@ impl App {
         });
     }
 
+    /// Draws the expand/collapse box of one tree row: the small `+`/`−` box the
+    /// WinForms original shows (`TreeView.ShowPlusMinus`).
+    ///
+    /// The box is painted from shapes rather than from the `▶`/`▼` characters,
+    /// because the bundled fonts have no glyph for those code points: epaint
+    /// falls back to the `.notdef` "tofu" box, which reads as a missing
+    /// indicator instead of an expander.
+    fn draw_expander(painter: &egui::Painter, center: Pos2, expanded: bool, color: Color32) {
+        let pixels_per_point = painter.ctx().pixels_per_point();
+        let rect = Rect::from_center_size(center, Vec2::splat(TREE_EXPANDER_SIZE))
+            .round_to_pixels(pixels_per_point);
+        painter.rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.0, color),
+            egui::StrokeKind::Inside,
+        );
+
+        // The horizontal arm is the `−`; the vertical one turns it into a `+`.
+        let inset = 2.0;
+        let arm = |min: Pos2, max: Pos2| {
+            painter.rect_filled(
+                Rect::from_min_max(min, max).round_to_pixels(pixels_per_point),
+                0.0,
+                color,
+            );
+        };
+        let center = rect.center();
+        arm(
+            Pos2::new(rect.left() + inset, center.y - 0.5),
+            Pos2::new(rect.right() - inset, center.y + 0.5),
+        );
+        if !expanded {
+            arm(
+                Pos2::new(center.x - 0.5, rect.top() + inset),
+                Pos2::new(center.x + 0.5, rect.bottom() - inset),
+            );
+        }
+    }
+
     fn draw_row(&mut self, ui: &mut egui::Ui, index: usize, node: NodeId, depth: usize) {
         let width = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
@@ -882,6 +930,27 @@ impl App {
         } else {
             ui.visuals().text_color()
         };
+        let has_children =
+            self.store.has_unexpanded_children(node) || !self.store.children(node).is_empty();
+        let expanded = self.store.is_expanded(node);
+
+        // One geometry for both painting and hit-testing, so the box the user
+        // sees is exactly the box that responds to clicks.
+        let gutter_left = rect.left() + TREE_ROW_PADDING + depth as f32 * TREE_INDENT;
+        let expander_center = Pos2::new(gutter_left + TREE_EXPANDER_SIZE * 0.5, rect.center().y);
+        let expander_hit =
+            Rect::from_center_size(expander_center, Vec2::splat(TREE_INDENT)).intersect(rect);
+        // Positions are taken from the row's own response, so they are in the
+        // same space as `rect` and `expander_hit`.
+        let expander_hovered = response
+            .hover_pos()
+            .map(|position| expander_hit.contains(position))
+            .unwrap_or(false);
+        let expander_clicked = response
+            .interact_pointer_pos()
+            .map(|position| expander_hit.contains(position))
+            .unwrap_or(false);
+
         {
             let painter = ui.painter();
             if selected {
@@ -890,21 +959,18 @@ impl App {
                 painter.rect_filled(rect, 0.0, Color32::from_rgb(229, 243, 255));
             }
 
-            let mut x = rect.left() + 4.0 + depth as f32 * 14.0;
-            let has_children =
-                self.store.has_unexpanded_children(node) || !self.store.children(node).is_empty();
-            let expanded = self.store.is_expanded(node);
             if has_children {
-                let symbol = if expanded { "\u{25BC}" } else { "\u{25B6}" };
-                painter.text(
-                    Pos2::new(x + 6.0, rect.center().y),
-                    egui::Align2::CENTER_CENTER,
-                    symbol,
-                    FontId::proportional(9.0),
-                    text_color,
-                );
+                let expander_color = if selected {
+                    Color32::WHITE
+                } else if expander_hovered {
+                    ui.visuals().widgets.hovered.fg_stroke.color
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                Self::draw_expander(painter, expander_center, expanded, expander_color);
             }
-            x += 14.0;
+
+            let mut x = gutter_left + TREE_INDENT;
 
             if let Some(texture) = self.icons.get(self.icon_for_node(node)) {
                 let icon_rect =
@@ -929,14 +995,7 @@ impl App {
 
         if response.clicked() {
             let modifiers = ui.input(|input| input.modifiers);
-            let arrow_x = rect.left() + 4.0 + depth as f32 * 14.0 + 12.0;
-            let arrow_clicked = ui
-                .input(|input| input.pointer.interact_pos())
-                .map(|position| position.x < arrow_x)
-                .unwrap_or(false);
-            let has_children =
-                self.store.has_unexpanded_children(node) || !self.store.children(node).is_empty();
-            if arrow_clicked && has_children {
+            if expander_clicked && has_children {
                 self.select_single(node);
                 self.toggle_expand(node);
             } else if modifiers.command {
