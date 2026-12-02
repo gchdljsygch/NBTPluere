@@ -84,10 +84,10 @@ impl App {
         }
     }
 
-    fn show_message(&mut self, title: &str, message: &str) {
+    fn show_message(&mut self, message: impl Into<crate::dialogs::Message>) {
         self.message = Some(MessageBoxState {
-            title: title.to_string(),
-            message: message.to_string(),
+            title: None,
+            message: message.into(),
             ok_cancel: false,
         });
         self.message_ok = None;
@@ -96,6 +96,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        crate::ui_text::set_language(self.settings.language);
         let ctx = root.ctx().clone();
         if let Some(label) = self.poll_jobs(&ctx) {
             if ctx.input(|input| input.viewport().close_requested()) {
@@ -142,8 +143,11 @@ impl eframe::App for App {
         if !self.jobs_idle() || self.visible_revision != self.store.revision() {
             ctx.request_repaint();
         }
-        while let Some(message) = self.store.take_message() {
-            self.show_message("", &message);
+        if self.message.is_none() {
+            if let Some(error) = self.store.take_error() {
+                self.show_message(error);
+                ctx.request_repaint();
+            }
         }
         if self.close_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

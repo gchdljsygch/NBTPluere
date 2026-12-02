@@ -48,7 +48,7 @@ fn expander_click_and_keyboard_reversal_animate_the_subtree_in_place() {
     let mut app = App::new(icons::Icons::load(&ctx), settings::Settings::default());
     let mut compound = TagCompound::new();
     for i in 0..4 {
-        compound.add(&format!("Child{i}"), Tag::Int(i));
+        compound.add(format!("Child{i}"), Tag::Int(i));
     }
     let parent = app.store.add_root(NodeKind::Tag {
         tag: nbt_model::shared::tag_to_shared(&Tag::Compound(compound)),
@@ -123,7 +123,10 @@ fn busy_tree_can_render_while_worker_exclusively_owns_document() {
             .unwrap();
     }
     finish_jobs(&mut app, &ctx);
-    assert_eq!(app.visible[10].text.render(crate::ui_text::UI), "Tag9: 0");
+    assert_eq!(
+        app.visible[10].text.render(crate::ui_text::renderer()),
+        "Tag9: 0"
+    );
     let old_rows = app.visible.as_ptr();
     let ui_thread = std::thread::current().id();
     let (release, wait) = std::sync::mpsc::channel();
@@ -269,5 +272,73 @@ fn recent_and_dropped_paths_wait_for_confirmation_and_cancel_keeps_edits() {
         assert_eq!(app.store.roots(), &[root]);
         assert_eq!(app.primary, Some(root));
         assert!(app.store.has_modifications());
+    }
+}
+
+#[test]
+fn settings_and_replace_actions_fit_at_both_scales() {
+    use nbt_text::{I18n, Key as Label, Lang};
+    for scale in [1.25, 1.5] {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        ctx.set_zoom_factor(scale);
+        let settings = settings::Settings {
+            ui_scale: scale,
+            language: Lang::ZhCn,
+            ..Default::default()
+        };
+        let mut app = App::new(icons::Icons::load(&ctx), settings);
+        for (action, keys) in [
+            (
+                Action::Settings,
+                &[
+                    Label::Settings,
+                    Label::Language,
+                    Label::Scale,
+                    Label::Ok,
+                    Label::Cancel,
+                ][..],
+            ),
+            (
+                Action::Replace,
+                &[Label::FindNext, Label::ReplaceAll, Label::Cancel][..],
+            ),
+        ] {
+            app.dialog = None;
+            // Replace opens on a selected tree node.
+            let root = app.store.add_root(NodeKind::Directory {
+                path: "世界".into(),
+            });
+            app.select_single(root);
+            finish_jobs(&mut app, &ctx);
+            app.handle(action, &ctx);
+            let screen =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(774., 529.) / scale);
+            let frame = || egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut draw = || {
+                ctx.run_ui(frame(), |ui| {
+                    eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest())
+                })
+            };
+            draw().textures_delta.clear();
+            let mut output = draw();
+            output.textures_delta.clear();
+            for &key in keys {
+                let label = I18n::new(Lang::ZhCn).text(key);
+                assert!(
+                    output.shapes.iter().any(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            let bounds = t.visual_bounding_rect();
+                            screen.contains_rect(bounds) && s.clip_rect.contains_rect(bounds)
+                        }
+                        _ => false,
+                    }),
+                    "{label} is clipped at {scale}"
+                );
+            }
+        }
     }
 }

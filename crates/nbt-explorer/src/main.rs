@@ -9,6 +9,7 @@
 mod app;
 mod chunk_finder;
 mod dialogs;
+mod fonts;
 mod hex_editor;
 mod icons;
 mod replace_view;
@@ -45,6 +46,7 @@ fn main() -> eframe::Result<()> {
             let ctx = &creation_context.egui_ctx;
             // Applied from the first pass on, so fonts, icons, paddings and
             // hit targets all start out at the saved size.
+            fonts::install(ctx);
             ctx.set_zoom_factor(ui_scale);
             // The port persists the scale itself (see `App::set_ui_scale`), so
             // `Ctrl +`/`Ctrl -`/`Ctrl 0` are handled by the app instead of

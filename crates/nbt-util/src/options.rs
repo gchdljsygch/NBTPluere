@@ -1,3 +1,4 @@
+use nbt_text::{I18n, Key};
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Command {
     None,
@@ -27,7 +28,7 @@ const OPTION_NAMES: &[&str] = &[
     "help",
 ];
 
-pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
+pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
     let mut options = Options {
         path: None,
         command: Command::None,
@@ -116,7 +117,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, String> {
                 no_value(inline_value, &name)?;
                 options.command = Command::Help;
             }
-            _ => return Err(format!("No option found for: {argument}")),
+            _ => return Err(OptionError::Unknown(argument.clone())),
         }
     }
 
@@ -159,20 +160,20 @@ fn required_value(
     args: &[String],
     index: usize,
     name: &str,
-) -> Result<(String, usize), String> {
+) -> Result<(String, usize), OptionError> {
     if let Some(value) = inline {
         return Ok((value, 0));
     }
     if index < args.len() {
         return Ok((args[index].clone(), 1));
     }
-    Err(format!("Missing required value for option '-{name}'"))
+    Err(OptionError::Missing(name.into()))
 }
 
-fn no_value(inline: Option<String>, name: &str) -> Result<(), String> {
+fn no_value(inline: Option<String>, name: &str) -> Result<(), OptionError> {
     match inline {
         None => Ok(()),
-        Some(_) => Err(format!("Cannot use a value with option '-{name}'")),
+        Some(_) => Err(OptionError::Unexpected(name.into())),
     }
 }
 
@@ -180,5 +181,22 @@ pub(super) fn options_valid(options: &Options) -> bool {
     match options.command {
         Command::SetValue | Command::SetList => !options.values.is_empty(),
         _ => true,
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum OptionError {
+    Unknown(String),
+    Missing(String),
+    Unexpected(String),
+}
+impl OptionError {
+    pub(super) fn render(&self, i18n: I18n) -> String {
+        let (key, arg) = match self {
+            Self::Unknown(v) => (Key::CliUnknown, v),
+            Self::Missing(v) => (Key::CliMissing, v),
+            Self::Unexpected(v) => (Key::CliUnexpected, v),
+        };
+        i18n.format(key, &[arg])
     }
 }

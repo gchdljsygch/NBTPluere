@@ -1054,6 +1054,7 @@ name = "nbt-format"
 version = "1.0.0"
 dependencies = [
  "flate2",
+ "nbt-text",
  "tempfile",
 ]
 
@@ -1069,6 +1070,9 @@ dependencies = [
 [[package]]
 name = "nbt-text"
 version = "1.0.0"
+dependencies = [
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "nbt-util"
@@ -1076,6 +1080,7 @@ version = "1.0.0"
 dependencies = [
  "nbt-format",
  "nbt-model",
+ "nbt-text",
 ]
 
 [[package]]

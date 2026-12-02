@@ -5,7 +5,7 @@
 //! insert/overwrite mode and a Cut/Copy/Paste/SelectAll context menu.  This
 //! module reproduces those behaviours in an egui grid.
 
-use crate::ui_text::{tr, TextKey, UI};
+use crate::ui_text::{renderer, tr, TextKey};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Vec2};
 
 use nbt_model::NodeId;
@@ -31,7 +31,7 @@ pub enum HexOutcome {
 
 pub struct HexEditorState {
     pub tag_node: NodeId,
-    title: String,
+    name: String,
     bytes_per_elem: usize,
     pub bytes: Vec<u8>,
     text: String,
@@ -56,7 +56,7 @@ impl HexEditorState {
         let text = raw_to_text(&bytes, normalized_elem);
         HexEditorState {
             tag_node,
-            title: UI.format(TextKey::EditingName, &[&name]),
+            name: name.into(),
             bytes_per_elem: normalized_elem,
             bytes,
             text,
@@ -175,8 +175,8 @@ impl HexEditorState {
     pub fn show(&mut self, ctx: &egui::Context) -> HexOutcome {
         let mut outcome = HexOutcome::None;
         egui::Modal::new(egui::Id::unique("hex_editor")).show(ctx, |ui| {
-            ui.set_width(532.0);
-            ui.heading(&self.title);
+            ui.set_width(532.0_f32.min(ctx.content_rect().width() - 20.0));
+            ui.heading(renderer().format(TextKey::EditingName, &[&self.name]));
             ui.add_space(4.0);
 
             ui.horizontal(|ui| {
@@ -238,11 +238,11 @@ impl HexEditorState {
 
     fn show_text_view(&mut self, ui: &mut egui::Ui) {
         let output = egui::ScrollArea::vertical()
-            .max_height(263.0)
+            .max_height((ui.ctx().content_rect().height() - 160.).clamp(40., 263.))
             .show(ui, |ui| {
                 egui::TextEdit::multiline(&mut self.text)
                     .font(egui::TextStyle::Monospace)
-                    .desired_width(500.0)
+                    .desired_width(ui.available_width())
                     .desired_rows(14)
                     .show(ui)
             });
@@ -257,8 +257,8 @@ impl HexEditorState {
         let line_height = 17.0;
         let total_lines = self.bytes.len().div_ceil(16);
 
-        let response = egui::ScrollArea::vertical()
-            .max_height(263.0)
+        let response = egui::ScrollArea::both()
+            .max_height((ui.ctx().content_rect().height() - 160.).clamp(40., 263.))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let width = 8.0 + (8.0 + 16.0 * 3.0 + 1.0 + 16.0 + 2.0) * char_width;
@@ -587,7 +587,7 @@ impl HexEditorState {
                 let element = self.caret.checked_div(self.bytes_per_elem).unwrap_or(0);
                 ui.horizontal(|ui| {
                     ui.monospace(format!("0x{:04X}", self.caret));
-                    ui.monospace(UI.format(TextKey::ElementIndex, &[&element]));
+                    ui.monospace(renderer().format(TextKey::ElementIndex, &[&element]));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.monospace(if self.insert_mode {
                             tr(TextKey::Insert)
@@ -600,7 +600,7 @@ impl HexEditorState {
             HexTab::Text => {
                 let element = element_index_at(&self.text, self.text_cursor);
                 ui.horizontal(|ui| {
-                    ui.monospace(UI.format(TextKey::ElementIndex, &[&element]));
+                    ui.monospace(renderer().format(TextKey::ElementIndex, &[&element]));
                 });
             }
         }
@@ -621,7 +621,7 @@ impl HexEditorState {
         let data = match std::fs::read(&path) {
             Ok(data) => data,
             Err(error) => {
-                self.show_error(TextKey::ImportFailed, &path, &error.to_string());
+                self.show_error(TextKey::ImportFailed, &path, &error);
                 return;
             }
         };
@@ -655,12 +655,12 @@ impl HexEditorState {
             std::fs::write(&path, &self.bytes)
         };
         if let Err(error) = result {
-            self.show_error(TextKey::ExportFailed, &path, &error.to_string());
+            self.show_error(TextKey::ExportFailed, &path, &error);
         }
     }
 
-    fn show_error(&self, key: TextKey, path: &std::path::Path, error: &str) {
-        let message = UI.format(key, &[&path.display(), &error]);
+    fn show_error(&self, key: TextKey, path: &std::path::Path, error: &std::io::Error) {
+        let message = renderer().format(key, &[&path.display(), &error]);
         rfd::MessageDialog::new()
             .set_title(tr(TextKey::AppName))
             .set_description(message)

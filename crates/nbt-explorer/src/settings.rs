@@ -12,6 +12,7 @@
 //! Besides the two lists, the port persists the interface scale so a window
 //! that was enlarged (or shrunk) opens the same way next time.
 
+use nbt_text::Lang;
 use std::path::PathBuf;
 
 /// Interface scale used when no scale has been saved yet.
@@ -29,6 +30,7 @@ const UI_SCALE_STEP: f32 = 0.1;
 
 #[derive(Clone)]
 pub struct Settings {
+    pub language: Lang,
     pub recent_files: Vec<String>,
     pub recent_directories: Vec<String>,
     /// Last folder used by "Open Folder..." (runtime only in the original).
@@ -40,6 +42,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
+            language: Lang::default(),
             recent_files: Vec::new(),
             recent_directories: Vec::new(),
             open_folder_path: None,
@@ -104,12 +107,15 @@ impl Settings {
                 "[files]" => section = "files",
                 "[directories]" => section = "directories",
                 "[ui]" => section = "ui",
+                _ if line.starts_with('[') && line.ends_with(']') => section = "",
                 _ if line.is_empty() || line.starts_with(';') => {}
                 _ => match section {
                     "files" => settings.recent_files.push(line.to_string()),
                     "directories" => settings.recent_directories.push(line.to_string()),
                     "ui" => {
-                        if let Some(value) = line.strip_prefix("scale=") {
+                        if let Some(code) = line.strip_prefix("language=") {
+                            settings.language = Lang::from_code(code.trim()).unwrap_or_default();
+                        } else if let Some(value) = line.strip_prefix("scale=") {
                             if let Ok(scale) = value.trim().parse::<f32>() {
                                 settings.ui_scale = clamp_ui_scale(scale);
                             }
@@ -130,6 +136,7 @@ impl Settings {
         // into bogus recent entries if a settings file is downgraded.
         let mut text = String::from("[ui]\r\n");
         text.push_str(&format!("scale={}\r\n", self.ui_scale));
+        text.push_str(&format!("language={}\r\n", self.language.code()));
         text.push_str("[files]\r\n");
         for entry in &self.recent_files {
             text.push_str(entry);
@@ -219,14 +226,16 @@ mod tests {
         settings.recent_files.push("E:\\a.dat".to_string());
         settings.recent_directories.push("E:\\saves".to_string());
         settings.ui_scale = 1.75;
+        settings.language = Lang::ZhCn;
         let text = settings.to_text();
         // Older builds ignore lines outside a section, so the new keys must not
         // hide among the two path lists.
-        assert!(text.starts_with("[ui]\r\nscale=1.75\r\n[files]\r\n"));
+        assert!(text.starts_with("[ui]\r\nscale=1.75\r\nlanguage=zh-CN\r\n[files]\r\n"));
         let parsed = Settings::parse(&text);
         assert_eq!(parsed.recent_files, settings.recent_files);
         assert_eq!(parsed.recent_directories, settings.recent_directories);
         assert_eq!(parsed.ui_scale, 1.75);
+        assert_eq!(parsed.language, Lang::ZhCn);
     }
 
     #[test]

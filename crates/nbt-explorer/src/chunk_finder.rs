@@ -4,7 +4,7 @@
 //! stay in sync exactly like the original: editing one field derives the
 //! others, and derived values are shown as placeholders.
 
-use crate::ui_text::{tr, TextKey, UI};
+use crate::ui_text::{renderer, tr, TextKey};
 use eframe::egui::{self, Align};
 use nbt_model::{NodeId, NodeKind, NodeStore};
 
@@ -193,7 +193,7 @@ fn parse_int(text: &str) -> Option<i32> {
 }
 
 fn coordinate_range(start: i32, end: i32) -> String {
-    UI.format(TextKey::CoordinateRange, &[&start, &end])
+    renderer().format(TextKey::CoordinateRange, &[&start, &end])
 }
 
 fn mod_positive(value: i32, modulus: i32) -> i32 {

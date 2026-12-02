@@ -296,9 +296,7 @@ pub fn write_tag_value<W: Write>(writer: &mut W, tag: &Tag) -> Result<()> {
 
 fn check_nesting(tag_type: TagType, depth: usize) -> Result<()> {
     if depth >= MAX_CONTAINER_DEPTH && matches!(tag_type, TagType::List | TagType::Compound) {
-        return Err(NbtError::InvalidData(format!(
-            "NBT nesting exceeds {MAX_CONTAINER_DEPTH} containers"
-        )));
+        return Err(NbtError::NestingLimit(MAX_CONTAINER_DEPTH));
     }
     Ok(())
 }
@@ -444,18 +442,18 @@ mod tests {
         deeper.push(0);
         assert!(matches!(
             NbtTree::read_from(&mut deeper.as_slice()),
-            Err(NbtError::InvalidData(_))
+            Err(NbtError::NestingLimit(MAX_CONTAINER_DEPTH))
         ));
         assert!(matches!(
             read_tag_value(&mut &deeper[3..], TagType::Compound),
-            Err(NbtError::InvalidData(_))
+            Err(NbtError::NestingLimit(MAX_CONTAINER_DEPTH))
         ));
 
         let mut root = TagCompound::new();
         root.add("", Tag::Compound(tree.root.unwrap()));
         assert!(matches!(
             NbtTree::with_root("", root).to_bytes(),
-            Err(NbtError::InvalidData(_))
+            Err(NbtError::NestingLimit(MAX_CONTAINER_DEPTH))
         ));
     }
 

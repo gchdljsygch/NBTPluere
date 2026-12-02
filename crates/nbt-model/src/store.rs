@@ -6,7 +6,7 @@
 //! strings, capabilities and operations.
 
 use crate::shared::SharedCell;
-use crate::NodeText;
+use crate::{EditError, NodeText, StoreError};
 use nbt_text::I18n;
 use std::collections::HashMap;
 use std::fs;
@@ -153,7 +153,7 @@ pub struct NodeStore {
     nodes: HashMap<NodeId, Node>,
     roots: Vec<NodeId>,
     virtual_root_display: String,
-    pending_message: Option<String>,
+    pending_errors: std::collections::VecDeque<StoreError>,
 }
 
 pub struct ExpandSet(pub std::collections::HashMap<String, ExpandSet>);
@@ -172,7 +172,7 @@ impl NodeStore {
             nodes: HashMap::new(),
             roots: Vec::new(),
             virtual_root_display: String::new(),
-            pending_message: None,
+            pending_errors: Default::default(),
         }
     }
 
@@ -221,12 +221,8 @@ impl NodeStore {
         self.virtual_root_display = display.into();
     }
 
-    pub fn take_message(&mut self) -> Option<String> {
-        self.pending_message.take()
-    }
-
-    pub fn push_message(&mut self, message: impl Into<String>) {
-        self.pending_message = Some(message.into());
+    pub fn take_error(&mut self) -> Option<StoreError> {
+        self.pending_errors.pop_front()
     }
 
     fn alloc(&mut self, kind: NodeKind, parent: Option<NodeId>) -> NodeId {
@@ -309,7 +305,7 @@ impl NodeStore {
         }
         if let Some(&first) = self.roots.first() {
             if let Err(error) = self.expand(first) {
-                self.push_message(error);
+                self.pending_errors.push_back(error);
             }
         }
         fail_count
@@ -578,7 +574,7 @@ impl NodeStore {
     // Expansion / release / save / refresh
     // ------------------------------------------------------------------
 
-    pub fn expand(&mut self, id: NodeId) -> Result<(), String> {
+    pub fn expand(&mut self, id: NodeId) -> Result<(), StoreError> {
         if self.is_expanded(id) {
             return Ok(());
         }
@@ -612,10 +608,12 @@ impl NodeStore {
                     Some(shared) => shared.clone(),
                     None => {
                         let nbt = load_tree_file(path, *compression).map_err(|e| {
-                            format!("Could not read NBT file {}: {e}", path.display())
+                            StoreError::ReadFile {
+                                path: path.clone(),
+                                source: e,
+                            }
                         })?;
-                        tree_to_shared(&nbt)
-                            .ok_or_else(|| format!("Could not read NBT file: {}", path.display()))?
+                        tree_to_shared(&nbt).ok_or_else(|| StoreError::NoFileRoot(path.clone()))?
                     }
                 };
                 let entries = match &*shared.root.borrow() {
@@ -655,8 +653,11 @@ impl NodeStore {
                         }
                         Ok(())
                     }
-                    Err(_) => {
-                        self.pending_message = Some("Not a valid region file.".to_string());
+                    Err(source) => {
+                        self.pending_errors.push_back(StoreError::InvalidRegion {
+                            cubic: false,
+                            source,
+                        });
                         Ok(())
                     }
                 }
@@ -688,8 +689,11 @@ impl NodeStore {
                         }
                         Ok(())
                     }
-                    Err(_) => {
-                        self.pending_message = Some("Not a valid cubic region file.".to_string());
+                    Err(source) => {
+                        self.pending_errors.push_back(StoreError::InvalidRegion {
+                            cubic: true,
+                            source,
+                        });
                         Ok(())
                     }
                 }
@@ -712,12 +716,20 @@ impl NodeStore {
                                 }
                                 Ok(())
                             }
-                            None => Err(format!("Chunk [{x}, {z}] has no compound root")),
+                            None => Err(StoreError::NoChunkRoot { x, z }),
                         },
-                        Err(error) => Err(format!("Could not read chunk [{x}, {z}]: {error}")),
+                        Err(error) => Err(StoreError::ReadChunk {
+                            x,
+                            z,
+                            source: error,
+                        }),
                     },
-                    Ok(None) => Err(format!("Chunk [{x}, {z}] is empty")),
-                    Err(error) => Err(format!("Could not read chunk [{x}, {z}]: {error}")),
+                    Ok(None) => Err(StoreError::EmptyChunk { x, z }),
+                    Err(error) => Err(StoreError::ReadChunk {
+                        x,
+                        z,
+                        source: error,
+                    }),
                 }
             }
             NodeKind::Directory { path } => {
@@ -745,10 +757,10 @@ impl NodeStore {
                         }
                         Ok(())
                     }
-                    Err(error) => Err(format!(
-                        "Could not open directory {}: {error}",
-                        path.to_string_lossy()
-                    )),
+                    Err(error) => Err(StoreError::Directory {
+                        path,
+                        source: error,
+                    }),
                 }
             }
         };
@@ -824,7 +836,7 @@ impl NodeStore {
     }
 
     /// `DataNode.Save`
-    pub fn save(&mut self, id: NodeId) -> Result<(), String> {
+    pub fn save(&mut self, id: NodeId) -> Result<(), StoreError> {
         if !self.is_modified(id) {
             return Ok(());
         }
@@ -839,8 +851,12 @@ impl NodeStore {
                 compression,
                 tree: Some(tree),
             } => {
-                save_tree_file(path, *compression, &tree_from_shared(tree))
-                    .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
+                save_tree_file(path, *compression, &tree_from_shared(tree)).map_err(|error| {
+                    StoreError::Save {
+                        path: path.clone(),
+                        source: error,
+                    }
+                })?;
             }
             NodeKind::RegionFile {
                 path,
@@ -877,7 +893,10 @@ impl NodeStore {
                         }
                         Ok(())
                     })
-                    .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+                    .map_err(|e| StoreError::Save {
+                        path: path.clone(),
+                        source: e,
+                    })?;
                 match &mut self.node_mut(id).kind {
                     NodeKind::RegionFile { delete_queue, .. }
                     | NodeKind::CubicRegion { delete_queue, .. } => delete_queue.clear(),
@@ -889,12 +908,7 @@ impl NodeStore {
                     return self.save(parent);
                 }
             }
-            _ => {
-                return Err(format!(
-                    "Cannot save unloaded file {}",
-                    self.node_display(id)
-                ))
-            }
+            _ => return Err(StoreError::Unloaded(self.node_text(id))),
         }
         // Clear dirty bits only after the owning file was committed.
         let mut stack = vec![id];
@@ -915,7 +929,7 @@ impl NodeStore {
         Ok(())
     }
 
-    pub fn save_all_roots(&mut self) -> Result<(), String> {
+    pub fn save_all_roots(&mut self) -> Result<(), StoreError> {
         for root in self.roots.clone() {
             self.save(root)?;
         }
@@ -1113,22 +1127,22 @@ impl NodeStore {
         container: NodeId,
         tag_type: TagType,
         name: Option<&str>,
-    ) -> Result<Option<NodeId>, String> {
+    ) -> Result<Option<NodeId>, EditError> {
         if !self.can_create_tag(container, tag_type) {
-            return Err("Cannot create this tag here".to_string());
+            return Err(EditError::CannotCreate);
         }
         if let Some(compound) = self.compound_tag(container) {
             let Some(name) = name else {
-                return Err("A tag name is required".to_string());
+                return Err(EditError::TagNameRequired);
             };
             let tag = default_tag_shared(tag_type);
             {
                 let mut borrowed = compound.borrow_mut();
                 let TagValue::Compound(map) = &mut *borrowed else {
-                    return Err("Not a compound".to_string());
+                    return Err(EditError::NotCompound);
                 };
                 if !map.add(name, tag.clone()) {
-                    return Err(format!("A tag named \"{name}\" already exists"));
+                    return Err(EditError::ExistingName(name.into()));
                 }
             }
             self.set_data_modified(container, true);
@@ -1142,7 +1156,7 @@ impl NodeStore {
             {
                 let mut borrowed = list.borrow_mut();
                 let TagValue::List(map) = &mut *borrowed else {
-                    return Err("Not a list".to_string());
+                    return Err(EditError::NotList);
                 };
                 if map.is_empty() {
                     map.change_value_type(tag_type);
@@ -1155,7 +1169,7 @@ impl NodeStore {
             }
             return Ok(None);
         }
-        Err("Not a container".to_string())
+        Err(EditError::NotContainer)
     }
 
     /// `DataNode.CreateNode` with a caller-built tag (the "Create Tag..."
@@ -1165,22 +1179,22 @@ impl NodeStore {
         container: NodeId,
         name: Option<&str>,
         tag: SharedTag,
-    ) -> Result<Option<NodeId>, String> {
+    ) -> Result<Option<NodeId>, EditError> {
         let tag_type = tag_type(&tag);
         if !self.can_create_tag(container, tag_type) {
-            return Err("Cannot create this tag here".to_string());
+            return Err(EditError::CannotCreate);
         }
         if let Some(compound) = self.compound_tag(container) {
             let Some(name) = name else {
-                return Err("A tag name is required".to_string());
+                return Err(EditError::TagNameRequired);
             };
             {
                 let mut borrowed = compound.borrow_mut();
                 let TagValue::Compound(map) = &mut *borrowed else {
-                    return Err("Not a compound".to_string());
+                    return Err(EditError::NotCompound);
                 };
                 if !map.add(name, tag.clone()) {
-                    return Err(format!("A tag named \"{name}\" already exists"));
+                    return Err(EditError::ExistingName(name.into()));
                 }
             }
             self.set_data_modified(container, true);
@@ -1193,9 +1207,9 @@ impl NodeStore {
             if self.append_list_tag(container, tag) {
                 return Ok(None);
             }
-            return Err("Cannot append this tag to the list".to_string());
+            return Err(EditError::CannotAppend);
         }
-        Err("Not a container".to_string())
+        Err(EditError::NotContainer)
     }
 
     /// Adds a deep copy of `tag` under `name` (the replacement-tree

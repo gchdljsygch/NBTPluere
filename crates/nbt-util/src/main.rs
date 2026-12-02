@@ -16,6 +16,7 @@ mod options;
 mod output;
 
 use nbt_model::{NbtPathEnumerator, NodeId, NodeStore};
+use nbt_text::{I18n, Key};
 use operations::{can_process, process};
 use options::{options_valid, parse_options, Command};
 use output::{out_line, print_help, print_usage};
@@ -27,32 +28,33 @@ fn main() {
 }
 
 fn run(args: &[String]) -> i32 {
+    let i18n = I18n::default();
     let options = match parse_options(args) {
         Ok(options) => options,
         Err(error) => {
             // NDesk.Options throws an uncaught OptionException in the original.
-            eprintln!("Unhandled exception: {error}");
+            eprintln!("{}", i18n.format(Key::CliException, &[&error.render(i18n)]));
             return 2;
         }
     };
 
     if options.command == Command::Help {
-        print_help();
+        print_help(i18n);
         return 0;
     }
 
     let Some(path) = options.path.as_deref() else {
-        print_usage("Error: You must specify a path");
+        print_usage(i18n, Key::CliNeedPath);
         return 0;
     };
 
     if options.command == Command::None {
-        print_usage("Error: No command specified");
+        print_usage(i18n, Key::CliNeedCommand);
         return 0;
     }
 
     if !options_valid(&options) {
-        out_line("Error: Invalid options specified for the given command");
+        out_line(i18n.text(Key::CliInvalidOptions));
         return 0;
     }
 
@@ -65,31 +67,26 @@ fn run(args: &[String]) -> i32 {
 
     for target in targets {
         if !can_process(&store, target, &options) {
-            out_line(&format!(
-                "{}: ERROR (invalid command)",
-                store.node_path(target)
-            ));
+            out_line(&i18n.format(Key::CliInvalidCommand, &[&store.node_path(target)]));
             fail_count += 1;
         }
 
-        if !process(&mut store, target, &options) {
-            out_line(&format!("{}: ERROR (apply)", store.node_path(target)));
+        if !process(&mut store, target, &options, i18n) {
+            out_line(&i18n.format(Key::CliApply, &[&store.node_path(target)]));
             fail_count += 1;
         }
 
         let root = root_of(&store, target);
         if let Err(error) = store.save(root) {
-            eprintln!("Unhandled exception: {error}");
+            eprintln!("{}", i18n.format(Key::CliException, &[&error.render(i18n)]));
             return 2;
         }
 
-        out_line(&format!("{}: OK", store.node_path(target)));
+        out_line(&i18n.format(Key::CliOk, &[&store.node_path(target)]));
         success_count += 1;
     }
 
-    out_line(&format!(
-        "Operation complete.  Nodes succeeded: {success_count}  Nodes failed: {fail_count}"
-    ));
+    out_line(&i18n.format(Key::CliSummary, &[&success_count, &fail_count]));
     0
 }
 

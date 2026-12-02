@@ -36,7 +36,7 @@ pub use compound::TagCompound;
 pub use compression::{
     compress_bytes, decompress_bytes, load_tree_file, save_tree_file, CompressionType,
 };
-pub use error::{NbtError, Result};
+pub use error::{NbtError, RegionError, Result};
 pub use io::{read_tag_value, write_tag_value, NbtTree};
 pub use region::{RegionCoordinates, RegionFile, RegionKey};
 pub use tag::{Tag, TagList, TagType};

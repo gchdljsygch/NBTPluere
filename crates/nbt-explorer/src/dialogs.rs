@@ -4,7 +4,7 @@
 //! buttons and return an [`Outcome`]; the application validates and applies the
 //! result, showing the original `MessageBox` strings on failure.
 
-use crate::ui_text::{tr, TextKey, UI};
+use crate::ui_text::{renderer, tr, TextKey};
 use nbt_model::shared::{SharedCell, TagValue};
 use nbt_model::SharedTag;
 use std::sync::Arc;
@@ -297,7 +297,7 @@ pub const APP_VERSION: &str = "2.8.0";
 pub const ABOUT_URL: &str = "https://github.com/jaquadro/NBTExplorer";
 
 pub fn about_text() -> String {
-    UI.format(TextKey::AboutBody, &[&APP_VERSION])
+    renderer().format(TextKey::AboutBody, &[&APP_VERSION])
 }
 
 pub fn show_about(ctx: &egui::Context, open_url: &mut bool) -> Outcome {
@@ -332,9 +332,42 @@ pub fn show_about(ctx: &egui::Context, open_url: &mut bool) -> Outcome {
 // MessageBox
 // ----------------------------------------------------------------------
 
+pub enum Message {
+    Label(TextKey),
+    Store(nbt_model::StoreError),
+    Edit(nbt_model::EditError),
+    Io(std::io::Error),
+    Confirm(TextKey),
+}
+impl From<TextKey> for Message {
+    fn from(key: TextKey) -> Self {
+        Self::Label(key)
+    }
+}
+impl From<nbt_model::StoreError> for Message {
+    fn from(error: nbt_model::StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+impl From<nbt_model::EditError> for Message {
+    fn from(error: nbt_model::EditError) -> Self {
+        Self::Edit(error)
+    }
+}
+impl Message {
+    fn render(&self, i18n: nbt_text::I18n) -> String {
+        match self {
+            Self::Label(key) => i18n.text(*key).into(),
+            Self::Store(e) => e.render(i18n),
+            Self::Edit(e) => e.render(i18n),
+            Self::Io(e) => e.to_string(),
+            Self::Confirm(key) => i18n.format(TextKey::UnsavedChangesPrompt, &[&i18n.text(*key)]),
+        }
+    }
+}
 pub struct MessageBoxState {
-    pub title: String,
-    pub message: String,
+    pub title: Option<TextKey>,
+    pub message: Message,
     pub ok_cancel: bool,
 }
 
@@ -349,9 +382,11 @@ impl MessageBoxState {
         let mut outcome = MessageBoxOutcome::None;
         egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {
             ui.set_max_width(460.0);
-            ui.heading(&self.title);
+            if let Some(key) = self.title {
+                ui.heading(tr(key));
+            }
             ui.add_space(6.0);
-            ui.label(&self.message);
+            ui.label(self.message.render(renderer()));
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.ok_cancel {
@@ -392,4 +427,53 @@ pub(crate) fn create_tag_value(tag_type: TagType, size: usize) -> SharedTag {
         TagType::ShortArray | TagType::End => TagValue::Byte(0),
     };
     Arc::new(SharedCell::new(value))
+}
+
+pub struct SettingsDialog {
+    pub language: nbt_text::Lang,
+    pub percent: u32,
+}
+impl SettingsDialog {
+    pub fn new(settings: &crate::settings::Settings) -> Self {
+        Self {
+            language: settings.language,
+            percent: (settings.ui_scale * 100.).round() as u32,
+        }
+    }
+    pub fn show(&mut self, ctx: &egui::Context) -> Outcome {
+        let mut outcome = Outcome::None;
+        let response = egui::Modal::new(egui::Id::unique("settings_dialog")).show(ctx, |ui| {
+            ui.heading(tr(TextKey::Settings));
+            ui.horizontal(|ui| {
+                ui.label(tr(TextKey::Language));
+                egui::ComboBox::from_id_salt("language")
+                    .selected_text(tr(self.language.name_key()))
+                    .show_ui(ui, |ui| {
+                        for &lang in nbt_text::Lang::ALL {
+                            ui.selectable_value(&mut self.language, lang, tr(lang.name_key()));
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label(tr(TextKey::Scale));
+                ui.add(egui::DragValue::new(&mut self.percent).suffix("%").range(
+                    (crate::settings::MIN_UI_SCALE * 100.) as u32
+                        ..=(crate::settings::MAX_UI_SCALE * 100.) as u32,
+                ));
+            });
+            ui.horizontal(|ui| {
+                if ui.button(tr(TextKey::Ok)).clicked() {
+                    outcome = Outcome::Ok;
+                }
+                if ui.button(tr(TextKey::Cancel)).clicked() {
+                    outcome = Outcome::Cancel;
+                }
+            });
+        });
+        if response.should_close() && outcome == Outcome::None {
+            Outcome::Cancel
+        } else {
+            outcome
+        }
+    }
 }

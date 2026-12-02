@@ -27,6 +27,7 @@
 
 use crate::compression::{compress_bytes, decompress_bytes, CompressionType};
 use crate::error::{NbtError, Result};
+use crate::RegionError;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -104,7 +105,7 @@ impl RegionFile {
             .create(true)
             .truncate(false)
             .open(&path)
-            .map_err(|e| NbtError::Region(format!("Could not open region file: {e}")))?;
+            .map_err(RegionError::Open)?;
 
         Self::from_file(path, file, sector_bytes, cubic)
     }
@@ -189,7 +190,7 @@ impl RegionFile {
     fn file_mut(&mut self) -> Result<&mut File> {
         self.file
             .as_mut()
-            .ok_or_else(|| NbtError::Region("Region file is closed".to_string()))
+            .ok_or(NbtError::Region(RegionError::Closed))
     }
 
     fn timestamp_table_offset(&self) -> u64 {
@@ -206,11 +207,8 @@ impl RegionFile {
         let file = self
             .file
             .as_ref()
-            .ok_or_else(|| NbtError::Region("Region file is closed".to_string()))?;
-        Ok(file
-            .metadata()
-            .map_err(|e| NbtError::Region(e.to_string()))?
-            .len())
+            .ok_or(NbtError::Region(RegionError::Closed))?;
+        Ok(file.metadata()?.len())
     }
 
     fn read_file(&mut self) -> Result<()> {
@@ -225,12 +223,10 @@ impl RegionFile {
             let zeros = vec![0u8; sector_ints * 4];
             {
                 let file = self.file_mut()?;
-                file.seek(SeekFrom::Start(0))
-                    .map_err(|e| NbtError::Region(e.to_string()))?;
+                file.seek(SeekFrom::Start(0))?;
                 // One zeroed offset table followed by one zeroed timestamp table.
                 for _ in 0..2 {
-                    file.write_all(&zeros)
-                        .map_err(|e| NbtError::Region(e.to_string()))?;
+                    file.write_all(&zeros)?;
                 }
                 file.flush().ok();
             }
@@ -243,10 +239,8 @@ impl RegionFile {
         if remainder != 0 {
             {
                 let file = self.file_mut()?;
-                file.seek(SeekFrom::End(0))
-                    .map_err(|e| NbtError::Region(e.to_string()))?;
-                file.write_all(&vec![0u8; remainder])
-                    .map_err(|e| NbtError::Region(e.to_string()))?;
+                file.seek(SeekFrom::End(0))?;
+                file.write_all(&vec![0u8; remainder])?;
                 file.flush().ok();
             }
             length = self.metadata_len()?;
@@ -255,7 +249,7 @@ impl RegionFile {
         let sector_count = (length / sector_bytes as u64) as usize;
         let header_sectors = self.header_sectors();
         if sector_count < header_sectors {
-            return Err(NbtError::Region("Not a valid region file.".to_string()));
+            return Err(RegionError::InvalidFile.into());
         }
 
         let mut sector_free = vec![true; sector_count];
@@ -265,8 +259,7 @@ impl RegionFile {
         let mut offsets_buffer = vec![0u8; sector_ints * 4];
         {
             let file = self.file_mut()?;
-            file.seek(SeekFrom::Start(0))
-                .map_err(|e| NbtError::Region(e.to_string()))?;
+            file.seek(SeekFrom::Start(0))?;
             read_full_or_zero(file, &mut offsets_buffer)?;
         }
         for i in 0..sector_ints {
@@ -285,8 +278,7 @@ impl RegionFile {
         let mut timestamp_buffer = vec![0u8; sector_ints * 4];
         {
             let file = self.file_mut()?;
-            file.seek(SeekFrom::Start(timestamp_offset))
-                .map_err(|e| NbtError::Region(e.to_string()))?;
+            file.seek(SeekFrom::Start(timestamp_offset))?;
             read_full_or_zero(file, &mut timestamp_buffer)?;
         }
         for i in 0..sector_ints {
@@ -332,8 +324,7 @@ impl RegionFile {
 
         let sector_bytes = self.sector_bytes;
         let file = self.file_mut()?;
-        file.seek(SeekFrom::Start((sector_number * sector_bytes) as u64))
-            .map_err(|e| NbtError::Region(e.to_string()))?;
+        file.seek(SeekFrom::Start((sector_number * sector_bytes) as u64))?;
 
         let mut length_bytes = [0u8; 4];
         if read_full(file, &mut length_bytes)?.is_none() {
@@ -355,9 +346,7 @@ impl RegionFile {
         }
 
         if length < 1 {
-            return Err(NbtError::Region(format!(
-                "Invalid chunk length {length} for chunk ({x}, {z})"
-            )));
+            return Err(RegionError::InvalidLength { length, x, z }.into());
         }
 
         let mut data = vec![0u8; length - 1];
@@ -388,9 +377,7 @@ impl RegionFile {
 
         // Maximum chunk size is 1 MiB (256 sectors).
         if sectors_needed >= 256 {
-            return Err(NbtError::Region(format!(
-                "Chunk ({x}, {z}) exceeds the sector limit"
-            )));
+            return Err(RegionError::SectorLimit { x, z }.into());
         }
 
         let header_sectors = self.header_sectors();
@@ -440,11 +427,9 @@ impl RegionFile {
                 let start_sector = self.sector_free.len();
                 {
                     let file = self.file_mut()?;
-                    file.seek(SeekFrom::End(0))
-                        .map_err(|e| NbtError::Region(e.to_string()))?;
+                    file.seek(SeekFrom::End(0))?;
                     for _ in 0..sectors_needed {
-                        file.write_all(&empty)
-                            .map_err(|e| NbtError::Region(e.to_string()))?;
+                        file.write_all(&empty)?;
                     }
                 }
                 for _ in 0..sectors_needed {
@@ -466,24 +451,18 @@ impl RegionFile {
     fn write_at(&mut self, sector_number: usize, data: &[u8]) -> Result<()> {
         let sector_bytes = self.sector_bytes;
         let file = self.file_mut()?;
-        file.seek(SeekFrom::Start((sector_number * sector_bytes) as u64))
-            .map_err(|e| NbtError::Region(e.to_string()))?;
-        file.write_all(&((data.len() + 1) as i32).to_be_bytes())
-            .map_err(|e| NbtError::Region(e.to_string()))?;
-        file.write_all(&[VERSION_DEFLATE])
-            .map_err(|e| NbtError::Region(e.to_string()))?;
-        file.write_all(data)
-            .map_err(|e| NbtError::Region(e.to_string()))?;
+        file.seek(SeekFrom::Start((sector_number * sector_bytes) as u64))?;
+        file.write_all(&((data.len() + 1) as i32).to_be_bytes())?;
+        file.write_all(&[VERSION_DEFLATE])?;
+        file.write_all(data)?;
         file.flush().ok();
         Ok(())
     }
 
     fn set_offset(&mut self, index: usize, offset: i32) -> Result<()> {
         let file = self.file_mut()?;
-        file.seek(SeekFrom::Start((index * 4) as u64))
-            .map_err(|e| NbtError::Region(e.to_string()))?;
-        file.write_all(&offset.to_be_bytes())
-            .map_err(|e| NbtError::Region(e.to_string()))?;
+        file.seek(SeekFrom::Start((index * 4) as u64))?;
+        file.write_all(&offset.to_be_bytes())?;
         file.flush()?;
         self.offsets[index] = offset;
         Ok(())
@@ -492,10 +471,8 @@ impl RegionFile {
     fn set_timestamp(&mut self, index: usize, value: i32) -> Result<()> {
         let position = self.timestamp_table_offset() + (index * 4) as u64;
         let file = self.file_mut()?;
-        file.seek(SeekFrom::Start(position))
-            .map_err(|e| NbtError::Region(e.to_string()))?;
-        file.write_all(&value.to_be_bytes())
-            .map_err(|e| NbtError::Region(e.to_string()))?;
+        file.seek(SeekFrom::Start(position))?;
+        file.write_all(&value.to_be_bytes())?;
         file.flush()?;
         self.timestamps[index] = value;
         Ok(())
@@ -503,17 +480,13 @@ impl RegionFile {
 
     pub fn delete_chunk(&mut self, x: i32, z: i32) -> Result<()> {
         let Some(index) = Self::index(x, z) else {
-            return Err(NbtError::Region(format!(
-                "Invalid chunk coordinates ({x}, {z})"
-            )));
+            return Err(RegionError::InvalidCoordinates { x, z }.into());
         };
         let offset = self.offsets[index];
         let start = (offset as u32 >> 8) as usize;
         let end = start + (offset & 0xFF) as usize;
         if end > self.sector_free.len() {
-            return Err(NbtError::Region(format!(
-                "Invalid sector range for chunk ({x}, {z})"
-            )));
+            return Err(RegionError::InvalidRange { x, z }.into());
         }
         // Older cubic files may point inside the tables. Remove their entry
         // without zeroing neighboring offsets or timestamps.
@@ -522,11 +495,9 @@ impl RegionFile {
             let sector_bytes = self.sector_bytes;
             let empty = vec![0u8; sector_bytes];
             let file = self.file_mut()?;
-            file.seek(SeekFrom::Start(payload_start as u64 * sector_bytes as u64))
-                .map_err(|e| NbtError::Region(e.to_string()))?;
+            file.seek(SeekFrom::Start(payload_start as u64 * sector_bytes as u64))?;
             for _ in payload_start..end {
-                file.write_all(&empty)
-                    .map_err(|e| NbtError::Region(e.to_string()))?;
+                file.write_all(&empty)?;
             }
             file.flush()?;
         }
@@ -559,10 +530,7 @@ impl Drop for RegionFile {
 fn read_full(file: &mut File, buffer: &mut [u8]) -> Result<Option<()>> {
     let mut filled = 0;
     while filled < buffer.len() {
-        match file
-            .read(&mut buffer[filled..])
-            .map_err(|e| NbtError::Region(e.to_string()))?
-        {
+        match file.read(&mut buffer[filled..])? {
             0 => return Ok(None),
             n => filled += n,
         }
@@ -575,10 +543,7 @@ fn read_full(file: &mut File, buffer: &mut [u8]) -> Result<Option<()>> {
 fn read_full_or_zero(file: &mut File, buffer: &mut [u8]) -> Result<()> {
     let mut filled = 0;
     while filled < buffer.len() {
-        match file
-            .read(&mut buffer[filled..])
-            .map_err(|e| NbtError::Region(e.to_string()))?
-        {
+        match file.read(&mut buffer[filled..])? {
             0 => break,
             n => filled += n,
         }

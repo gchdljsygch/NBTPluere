@@ -10,29 +10,56 @@ use std::fmt::{Display, Write};
 pub enum Lang {
     #[default]
     En,
+    ZhCn,
 }
 
+impl Lang {
+    pub const ALL: &'static [Self] = &[Self::En, Self::ZhCn];
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::ZhCn => "zh-CN",
+        }
+    }
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|l| l.code().eq_ignore_ascii_case(code))
+    }
+    pub const fn name_key(self) -> Key {
+        match self {
+            Self::En => Key::English,
+            Self::ZhCn => Key::Chinese,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct I18n {
+    lang: Lang,
     catalog: &'static [(Key, &'static str)],
 }
 
 impl I18n {
     pub const fn new(lang: Lang) -> Self {
-        match lang {
-            Lang::En => Self::with_catalog(catalog::EN),
-        }
+        Self { lang, catalog: &[] }
     }
 
     pub const fn with_catalog(catalog: &'static [(Key, &'static str)]) -> Self {
-        Self { catalog }
+        Self {
+            lang: Lang::En,
+            catalog,
+        }
     }
 
     pub fn text(self, key: Key) -> &'static str {
-        self.catalog
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map_or_else(|| key.english(), |(_, value)| *value)
+        self.catalog.iter().find(|(k, _)| *k == key).map_or_else(
+            || match self.lang {
+                Lang::En => key.english(),
+                Lang::ZhCn => catalog::zh_cn(key),
+            },
+            |(_, value)| *value,
+        )
     }
 
     /// Substitute numbered slots in the template once. Inserted tag names,

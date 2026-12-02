@@ -1,7 +1,7 @@
 use super::{App, Dialog};
 use crate::dialogs::FindState;
 use crate::replace_view::{ReplaceAction, ReplaceWindow};
-use crate::ui_text::{tr, TextKey, UI};
+use crate::ui_text::{renderer, TextKey};
 use eframe::egui;
 use nbt_model::{search, NodeId, NodeStore};
 
@@ -178,6 +178,7 @@ impl App {
         value: Option<String>,
     ) {
         self.search_session = None;
+        let i18n = renderer();
         self.schedule(
             TextKey::Searching,
             move |store| {
@@ -189,7 +190,7 @@ impl App {
                             node,
                             name.as_deref(),
                             value.as_deref(),
-                            UI,
+                            i18n,
                         )
                     }),
                     index: 0,
@@ -203,7 +204,7 @@ impl App {
 
     fn finish_search(&mut self, session: SearchSession, node: Option<NodeId>) {
         if session.results.is_empty() {
-            self.show_message("", tr(TextKey::EndOfResults));
+            self.show_message(TextKey::EndOfResults);
         } else {
             self.search_session = Some(session);
         }
@@ -216,7 +217,7 @@ impl App {
     pub(super) fn find_next(&mut self) {
         if let Some(mut session) = self.search_session.take() {
             if session.index >= session.results.len() {
-                self.show_message("", tr(TextKey::EndOfResults));
+                self.show_message(TextKey::EndOfResults);
                 return;
             }
             self.schedule(
@@ -290,7 +291,7 @@ impl App {
                         app.scroll_to = Some(node);
                     }
                     if end {
-                        app.show_message("", tr(TextKey::EndOfReplaceResults));
+                        app.show_message(TextKey::EndOfReplaceResults);
                     }
                 },
             ),

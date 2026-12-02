@@ -1,5 +1,5 @@
 use super::App;
-use crate::ui_text::{tr, TextKey, UI};
+use crate::ui_text::{tr, TextKey};
 use crate::{dialogs::MessageBoxState, settings};
 use nbt_model::{NodeId, NodeStore};
 use std::path::Path;
@@ -43,7 +43,7 @@ impl App {
         self.anchor = None;
 
         if fail_count > 0 {
-            self.show_message("", tr(TextKey::OpenFilesFailed));
+            self.show_message(TextKey::OpenFilesFailed);
         }
     }
 
@@ -69,7 +69,7 @@ impl App {
     pub(super) fn save_all(&mut self) {
         self.schedule(TextKey::Saving, NodeStore::save_all_roots, |app, result| {
             if let Err(error) = result {
-                app.show_message("", &error);
+                app.show_message(error);
             }
         });
     }
@@ -77,8 +77,8 @@ impl App {
     pub(super) fn confirm(&mut self, suffix: TextKey, pending: Pending) {
         if self.store.has_modifications() {
             self.message = Some(MessageBoxState {
-                title: tr(TextKey::UnsavedChanges).to_string(),
-                message: UI.format(TextKey::UnsavedChangesPrompt, &[&tr(suffix)]),
+                title: Some(TextKey::UnsavedChanges),
+                message: crate::dialogs::Message::Confirm(suffix),
                 ok_cancel: true,
             });
             self.message_ok = Some(pending);
@@ -143,8 +143,12 @@ impl App {
             std::process::Command::new("xdg-open").arg(path).spawn()
         };
         if let Err(error) = result {
-            let text = error.to_string();
-            self.show_message(tr(TextKey::OpenDirectoryFailed), &text);
+            self.message = Some(MessageBoxState {
+                title: Some(TextKey::OpenDirectoryFailed),
+                message: crate::dialogs::Message::Io(error),
+                ok_cancel: false,
+            });
+            self.message_ok = None;
         }
     }
 }

@@ -1,5 +1,5 @@
 use super::{Action, App};
-use crate::ui_text::{tr, TextKey, UI};
+use crate::ui_text::{renderer, tr, TextKey};
 use crate::{icons, settings};
 use eframe::egui::{self, Vec2};
 use nbt_model::{NodeId, NodeKind, NodeStore, TagType};
@@ -167,7 +167,9 @@ impl App {
                     ui.menu_button(tr(TextKey::RecentFiles), |ui| {
                         for (index, path) in recent_files.iter().enumerate() {
                             if ui
-                                .button(UI.format(TextKey::RecentPath, &[&(index + 1), &path]))
+                                .button(
+                                    renderer().format(TextKey::RecentPath, &[&(index + 1), &path]),
+                                )
                                 .clicked()
                             {
                                 action = Some(Action::OpenPath(vec![path.clone()]));
@@ -178,7 +180,9 @@ impl App {
                     ui.menu_button(tr(TextKey::RecentFolders), |ui| {
                         for (index, path) in recent_dirs.iter().enumerate() {
                             if ui
-                                .button(UI.format(TextKey::RecentPath, &[&(index + 1), &path]))
+                                .button(
+                                    renderer().format(TextKey::RecentPath, &[&(index + 1), &path]),
+                                )
                                 .clicked()
                             {
                                 action = Some(Action::OpenPath(vec![path.clone()]));
@@ -266,9 +270,9 @@ impl App {
                         let scale = percent as f32 / 100.0;
                         let selected = (ui_scale - scale).abs() < 0.0005;
                         let label = if (scale - settings::DEFAULT_UI_SCALE).abs() < 0.0005 {
-                            UI.format(TextKey::DefaultZoom, &[&percent])
+                            renderer().format(TextKey::DefaultZoom, &[&percent])
                         } else {
-                            UI.format(TextKey::ZoomPercent, &[&percent])
+                            renderer().format(TextKey::ZoomPercent, &[&percent])
                         };
                         if ui.selectable_label(selected, label).clicked() {
                             action = Some(Action::SetUiScale(scale));
@@ -298,6 +302,12 @@ impl App {
                     }
                 });
 
+                ui.menu_button(tr(TextKey::Options), |ui| {
+                    if menu_entry(ui, TextKey::Settings, "", true) {
+                        action = Some(Action::Settings);
+                        ui.close();
+                    }
+                });
                 ui.menu_button(tr(TextKey::Help), |ui| {
                     if menu_entry(ui, TextKey::About, "F1", true) {
                         action = Some(Action::About);
@@ -319,7 +329,7 @@ impl App {
         let icons = &self.icons;
 
         egui::Panel::top("toolbar").show(root, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if toolbar_button(
                     ui,

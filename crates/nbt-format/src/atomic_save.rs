@@ -27,11 +27,7 @@ pub(crate) fn replace<T>(path: &Path, write: impl FnOnce(&mut File) -> Result<T>
         Ok(mut original) => {
             let permissions = original.metadata()?.permissions();
             if permissions.readonly() {
-                return Err(io::Error::new(
-                    ErrorKind::PermissionDenied,
-                    "destination is read-only",
-                )
-                .into());
+                return Err(crate::NbtError::ReadOnly);
             }
             let mut backup = NamedTempFile::new_in(parent)?;
             io::copy(&mut original, backup.as_file_mut())?;
@@ -42,16 +38,12 @@ pub(crate) fn replace<T>(path: &Path, write: impl FnOnce(&mut File) -> Result<T>
             let mut name = path.as_os_str().to_owned();
             name.push(".bak");
             let backup_path = PathBuf::from(name);
-            backup.persist(&backup_path).map_err(|e| {
-                io::Error::new(
-                    e.error.kind(),
-                    format!(
-                        "Could not replace backup {}: {}",
-                        backup_path.display(),
-                        e.error
-                    ),
-                )
-            })?;
+            backup
+                .persist(&backup_path)
+                .map_err(|e| crate::NbtError::ReplaceBackup {
+                    path: backup_path,
+                    source: e.error,
+                })?;
             #[cfg(unix)]
             directory.sync_all()?;
         }

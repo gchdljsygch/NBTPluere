@@ -365,7 +365,13 @@ fn failed_region_save_keeps_all_edits_and_deletions_for_retry() {
         assert!(store.delete_node(chunk));
     }
     let error = store.save_all_roots().unwrap_err();
-    assert!(error.contains("(3, 0)"));
+    assert!(
+        matches!(&error,nbt_model::StoreError::Save {path: failed_path,source:nbt_format::NbtError::Region(nbt_format::RegionError::InvalidRange{x:3,z:0})} if failed_path == &path)
+    );
+    assert_eq!(
+        error.render(nbt_text::I18n::new(nbt_text::Lang::ZhCn)),
+        format!("无法保存 {path}：区块 (3, 0) 的扇区范围无效")
+    );
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert!(store.is_modified(chunk));
     assert!(store.has_modifications());

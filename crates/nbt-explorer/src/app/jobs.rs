@@ -120,7 +120,7 @@ impl App {
             let (rows, finish) = result.unwrap_or_else(|_| {
                 (
                     None,
-                    Box::new(|app| app.show_message("", tr(TextKey::BackgroundOperationFailed))),
+                    Box::new(|app| app.show_message(TextKey::BackgroundOperationFailed)),
                 )
             });
             let _ = tx.send(JobResult {

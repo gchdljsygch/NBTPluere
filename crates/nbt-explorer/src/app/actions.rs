@@ -26,6 +26,7 @@ pub(super) enum Action {
     Replace,
     ChunkFinder,
     About,
+    Settings,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -104,6 +105,11 @@ impl App {
                     self.primary,
                 ))));
             }
+            Action::Settings => {
+                self.dialog = Some(Dialog::Settings(crate::dialogs::SettingsDialog::new(
+                    &self.settings,
+                )))
+            }
             Action::About => self.dialog = Some(Dialog::About),
             Action::ZoomIn => {
                 let scale = settings::step_ui_scale(self.ui_scale, 1);
@@ -127,9 +133,7 @@ impl App {
     /// paddings and hit targets - is in egui points and scales with it.
     pub(super) fn set_ui_scale(&mut self, scale: f32, ctx: &egui::Context) {
         let scale = settings::clamp_ui_scale(scale);
-        if (scale - self.ui_scale).abs() < 0.0005 {
-            return;
-        }
+
         self.ui_scale = scale;
         ctx.set_zoom_factor(scale);
         self.settings.ui_scale = scale;

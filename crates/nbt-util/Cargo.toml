@@ -11,5 +11,6 @@ name = "nbtutil"
 path = "src/main.rs"
 
 [dependencies]
+nbt-text.workspace = true
 nbt-format.workspace = true
 nbt-model.workspace = true

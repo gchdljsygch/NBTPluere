@@ -11,6 +11,8 @@
 //! * [`registry`] mirrors `FileTypeRegistry` (which names open as what).
 //! * [`natural`] is the `NaturalComparer` used for tree ordering.
 
+mod error;
+pub use error::{parse_edit_value, EditError, StoreError};
 pub mod natural;
 pub mod node_text;
 pub mod path;

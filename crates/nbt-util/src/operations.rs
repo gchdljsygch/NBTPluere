@@ -4,6 +4,7 @@ use nbt_model::format::{json, Tag};
 use nbt_model::shared::tag_type;
 use nbt_model::store::{parse_tag_text, NodeKind};
 use nbt_model::{default_tag_shared, NodeId, NodeStore, TagType};
+use nbt_text::I18n;
 use std::io::Write;
 
 fn type_key(store: &NodeStore, id: NodeId) -> Option<&'static str> {
@@ -32,14 +33,14 @@ fn type_key(store: &NodeStore, id: NodeId) -> Option<&'static str> {
     }
 }
 
-fn print_node(store: &NodeStore, id: NodeId, show_types: bool) -> String {
+fn print_node(store: &NodeStore, id: NodeId, show_types: bool, i18n: I18n) -> String {
     let Some(key) = type_key(store, id) else {
         return String::new();
     };
     if show_types {
-        format!("<{key}> {}", store.node_display(id))
+        format!("<{key}> {}", store.node_text(id).render(i18n))
     } else {
-        store.node_display(id)
+        store.node_text(id).render(i18n)
     }
 }
 
@@ -67,23 +68,23 @@ pub(super) fn can_process(store: &NodeStore, id: NodeId, options: &Options) -> b
     }
 }
 
-pub(super) fn process(store: &mut NodeStore, id: NodeId, options: &Options) -> bool {
+pub(super) fn process(store: &mut NodeStore, id: NodeId, options: &Options, i18n: I18n) -> bool {
     match options.command {
         Command::Print => {
-            out_line(&print_node(store, id, options.show_types));
+            out_line(&print_node(store, id, options.show_types, i18n));
             if store.is_container_type(id) {
                 let children = store.children(id).to_vec();
                 for child in children {
                     out_line(&format!(
                         " | {}",
-                        print_node(store, child, options.show_types)
+                        print_node(store, child, options.show_types, i18n)
                     ));
                 }
             }
             true
         }
         Command::PrintTree => {
-            print_subtree(store, id, "", true, options.show_types);
+            print_subtree(store, id, "", true, options.show_types, i18n);
             true
         }
         Command::SetValue => {
@@ -153,13 +154,23 @@ pub(super) fn process(store: &mut NodeStore, id: NodeId, options: &Options) -> b
     }
 }
 
-fn print_subtree(store: &mut NodeStore, id: NodeId, indent: &str, last: bool, show_types: bool) {
-    out_line(&format!("{indent} + {}", print_node(store, id, show_types)));
+fn print_subtree(
+    store: &mut NodeStore,
+    id: NodeId,
+    indent: &str,
+    last: bool,
+    show_types: bool,
+    i18n: I18n,
+) {
+    out_line(&format!(
+        "{indent} + {}",
+        print_node(store, id, show_types, i18n)
+    ));
     let indent = format!("{indent}{}", if last { "  " } else { " |" });
     let _ = store.expand(id);
     let children = store.children(id).to_vec();
     let count = children.len();
     for (index, child) in children.iter().copied().enumerate() {
-        print_subtree(store, child, &indent, index + 1 == count, show_types);
+        print_subtree(store, child, &indent, index + 1 == count, show_types, i18n);
     }
 }

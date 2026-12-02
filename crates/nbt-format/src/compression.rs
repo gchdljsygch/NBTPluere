@@ -36,16 +36,9 @@ pub fn decompress_bytes(compression: CompressionType, data: &[u8]) -> Result<Vec
         CompressionType::Zlib => ZlibDecoder::new(data).read_to_end(&mut out).map(|_| ()),
         CompressionType::Deflate => DeflateDecoder::new(data).read_to_end(&mut out).map(|_| ()),
     };
-    outcome.map_err(|e| {
-        NbtError::Compression(format!(
-            "Failed to decompress {} data: {e}",
-            match compression {
-                CompressionType::None => "raw",
-                CompressionType::GZip => "gzip",
-                CompressionType::Zlib => "zlib",
-                CompressionType::Deflate => "deflate",
-            }
-        ))
+    outcome.map_err(|source| NbtError::Compression {
+        codec: compression,
+        source,
     })?;
     Ok(out)
 }

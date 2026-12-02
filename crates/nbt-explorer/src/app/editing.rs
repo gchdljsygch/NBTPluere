@@ -5,10 +5,10 @@ use crate::dialogs::{
     FindState, MessageBoxOutcome, Outcome, RenameTarget,
 };
 use crate::hex_editor::{self, HexEditorState};
-use crate::ui_text::{tr, TextKey};
+use crate::ui_text::TextKey;
 use eframe::egui;
-use nbt_model::format::numfmt::{parse_f32_checked, parse_f64_checked, FloatParseError};
 use nbt_model::shared::{tag_type, TagValue};
+use nbt_model::{parse_edit_value, EditError};
 use nbt_model::{NodeKind, NodeStore, TagType};
 
 pub(super) enum Dialog {
@@ -19,6 +19,7 @@ pub(super) enum Dialog {
     Find(FindState),
     Hex(HexEditorState),
     ChunkFinder(Box<ChunkFinderState>),
+    Settings(dialogs::SettingsDialog),
     About,
 }
 
@@ -131,7 +132,7 @@ impl App {
         // Lists create their default tag directly, without a dialog.
         if self.store.list_value_type(container).is_some() {
             if let Err(error) = self.store.create_tag(container, tag_type, None) {
-                self.show_message("", &error);
+                self.show_message(error);
             }
             return;
         }
@@ -183,7 +184,7 @@ impl App {
                     if outcome == Outcome::Ok {
                         match apply_edit_value(&mut self.store, state) {
                             Ok(()) => keep_open = false,
-                            Err(message) => self.show_message("", &message),
+                            Err(message) => self.show_message(message),
                         }
                     } else if outcome == Outcome::Cancel {
                         keep_open = false;
@@ -194,7 +195,7 @@ impl App {
                     if outcome == Outcome::Ok {
                         match self.apply_create_tag(state) {
                             Ok(()) => keep_open = false,
-                            Err(message) => self.show_message("", &message),
+                            Err(message) => self.show_message(message),
                         }
                     } else if outcome == Outcome::Cancel {
                         keep_open = false;
@@ -240,10 +241,20 @@ impl App {
                                     app.select_single(node);
                                     app.scroll_to = Some(node);
                                 } else {
-                                    app.show_message("", tr(TextKey::ChunkNotFound));
+                                    app.show_message(TextKey::ChunkNotFound);
                                 }
                             },
                         );
+                    }
+                },
+                Dialog::Settings(state) => match state.show(ctx) {
+                    Outcome::None => {}
+                    Outcome::Cancel => keep_open = false,
+                    Outcome::Ok => {
+                        self.settings.language = state.language;
+                        self.set_ui_scale(state.percent as f32 / 100., ctx);
+                        ctx.request_repaint();
+                        keep_open = false;
                     }
                 },
                 Dialog::About => {
@@ -280,11 +291,11 @@ impl App {
     fn apply_edit_name(&mut self, state: &EditNameState) -> bool {
         let text = state.value.trim().to_string();
         if text.is_empty() && !state.allow_empty {
-            self.show_message("", tr(TextKey::NameRequired));
+            self.show_message(TextKey::NameRequired);
             return false;
         }
         if text != state.original && state.invalid_names.contains(&text) {
-            self.show_message("", tr(TextKey::DuplicateName));
+            self.show_message(TextKey::DuplicateName);
             return false;
         }
         if text == state.original {
@@ -298,13 +309,13 @@ impl App {
         true
     }
 
-    fn apply_create_tag(&mut self, state: &CreateTagState) -> Result<(), String> {
+    fn apply_create_tag(&mut self, state: &CreateTagState) -> Result<(), EditError> {
         let name = state.name.trim().to_string();
         if name.is_empty() {
-            return Err(tr(TextKey::NameRequired).to_string());
+            return Err(EditError::NameRequired);
         }
         if state.invalid_names.contains(&name) {
-            return Err(tr(TextKey::DuplicateName).to_string());
+            return Err(EditError::DuplicateName);
         }
         let mut size = 0usize;
         if CreateTagState::is_sized(state.tag_type) {
@@ -312,7 +323,7 @@ impl App {
                 .size
                 .trim()
                 .parse()
-                .map_err(|_| tr(TextKey::InvalidSize).to_string())?;
+                .map_err(|_| EditError::InvalidSize)?;
             size = parsed.max(0) as usize;
         }
         let tag = create_tag_value(state.tag_type, size);
@@ -322,56 +333,12 @@ impl App {
     }
 }
 
-fn apply_edit_value(store: &mut NodeStore, state: &EditValueState) -> Result<(), String> {
-    let text = state.text.trim();
-    let value = match state.tag_type {
-        TagType::Byte => {
-            let parsed: i8 = text.parse().map_err(classify_int_error)?;
-            TagValue::Byte(parsed as u8)
-        }
-        TagType::Short => {
-            let parsed: i16 = text.parse().map_err(classify_int_error)?;
-            TagValue::Short(parsed)
-        }
-        TagType::Int => {
-            let parsed: i32 = text.parse().map_err(classify_int_error)?;
-            TagValue::Int(parsed)
-        }
-        TagType::Long => {
-            let parsed: i64 = text.parse().map_err(classify_int_error)?;
-            TagValue::Long(parsed)
-        }
-        TagType::Float => {
-            let parsed = parse_f32_checked(text).map_err(|error| match error {
-                FloatParseError::Overflow => tr(TextKey::ValueOutOfRange).to_string(),
-                FloatParseError::Format => tr(TextKey::InvalidValueFormat).to_string(),
-            })?;
-            TagValue::Float(parsed)
-        }
-        TagType::Double => {
-            let parsed = parse_f64_checked(text).map_err(|error| match error {
-                FloatParseError::Overflow => tr(TextKey::ValueOutOfRange).to_string(),
-                FloatParseError::Format => tr(TextKey::InvalidValueFormat).to_string(),
-            })?;
-            TagValue::Double(parsed)
-        }
-        TagType::String => TagValue::String(state.text.clone()),
-        _ => return Err(tr(TextKey::InvalidValueFormat).to_string()),
-    };
+fn apply_edit_value(store: &mut NodeStore, state: &EditValueState) -> Result<(), EditError> {
+    let value = parse_edit_value(state.tag_type, &state.text)?;
     if store.set_tag_value(state.target, value) {
         Ok(())
     } else {
-        Err(tr(TextKey::InvalidValueFormat).to_string())
-    }
-}
-
-fn classify_int_error(error: std::num::ParseIntError) -> String {
-    use std::num::IntErrorKind;
-    match error.kind() {
-        IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => {
-            tr(TextKey::ValueOutOfRange).to_string()
-        }
-        _ => tr(TextKey::InvalidValueFormat).to_string(),
+        Err(EditError::InvalidValueFormat)
     }
 }
 

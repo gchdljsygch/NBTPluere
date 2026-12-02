@@ -1,6 +1,6 @@
 mod animation;
 use super::{jobs::JobKind, Action, App};
-use crate::ui_text::{tr, TextKey, UI};
+use crate::ui_text::{renderer, tr, TextKey};
 use animation::Band;
 pub(super) use animation::TreeAnimation;
 use eframe::egui::{self, emath::GuiRounding, Color32, FontId, Key, Pos2, Rect, Sense, Vec2};
@@ -204,7 +204,7 @@ impl App {
             },
             |app, result| {
                 if let Err(error) = result {
-                    app.show_message("", &error);
+                    app.show_message(error);
                 }
             },
         );
@@ -457,7 +457,7 @@ impl App {
             painter.text(
                 Pos2::new(x, rect.center().y),
                 egui::Align2::LEFT_CENTER,
-                row.text.render(UI),
+                row.text.render(renderer()),
                 FontId::proportional(13.0),
                 text_color,
             );
@@ -649,7 +649,7 @@ impl App {
                 let node = self.visible[index].node;
                 if self.visible[index]
                     .text
-                    .render(UI)
+                    .render(renderer())
                     .to_lowercase()
                     .starts_with(character.to_ascii_lowercase())
                 {

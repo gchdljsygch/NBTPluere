@@ -2,10 +2,17 @@ use nbt_model::NodeText;
 pub(crate) use nbt_text::Key as TextKey;
 use nbt_text::{I18n, Lang};
 
-pub(crate) const UI: I18n = I18n::new(Lang::En);
+// egui draws one app on this thread. Workers receive an explicit renderer snapshot.
+thread_local! { static LANGUAGE: std::cell::Cell<Lang> = const { std::cell::Cell::new(Lang::En) }; }
+pub(crate) fn set_language(lang: Lang) {
+    LANGUAGE.set(lang)
+}
+pub(crate) fn renderer() -> I18n {
+    I18n::new(LANGUAGE.get())
+}
 
 pub(crate) fn tr(key: TextKey) -> &'static str {
-    UI.text(key)
+    renderer().text(key)
 }
 
 pub(crate) fn breadcrumb_label(node: &NodeText, i18n: I18n) -> String {
@@ -31,9 +38,12 @@ mod tests {
         };
         assert_eq!(breadcrumb_label(&chunk, i18n), "区块 1, 2");
         let full = "界".repeat(24);
-        assert_eq!(breadcrumb_label(&NodeText::Name(full.clone()), UI), full);
         assert_eq!(
-            breadcrumb_label(&NodeText::Name(format!("{full}末")), UI),
+            breadcrumb_label(&NodeText::Name(full.clone()), renderer()),
+            full
+        );
+        assert_eq!(
+            breadcrumb_label(&NodeText::Name(format!("{full}末")), renderer()),
             format!("{full}...")
         );
     }
