@@ -1,4 +1,7 @@
-use super::{Action, App};
+mod animation;
+use super::{jobs::JobKind, Action, App};
+use animation::Band;
+pub(super) use animation::TreeAnimation;
 use eframe::egui::{self, emath::GuiRounding, Color32, FontId, Key, Pos2, Rect, Sense, Vec2};
 use nbt_model::shared::tag_type;
 use nbt_model::{natural_compare, NodeId, NodeKind, NodeStore, TagType};
@@ -187,7 +190,7 @@ impl App {
 
     fn toggle_expand(&mut self, node: NodeId) {
         self.schedule(
-            "Updating tree...",
+            JobKind::ExpandCollapse(node),
             move |store| {
                 if !store.is_alive(node) {
                     return Ok(());
@@ -209,7 +212,7 @@ impl App {
 
     fn expand_descendants(&mut self, node: NodeId, recursive: bool) {
         self.schedule(
-            "Expanding tree...",
+            JobKind::ExpandCollapse(node),
             move |store| {
                 let mut stack = vec![node];
                 while let Some(id) = stack.pop() {
@@ -241,27 +244,104 @@ impl App {
 
     pub(super) fn draw_tree(&mut self, root: &mut egui::Ui, busy: Option<&str>) {
         egui::CentralPanel::default().show(root, |ui| {
-            if let Some(label) = busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(label);
-                });
-            }
-            let row_count = self.visible.len();
+            let now = ui.input(|i| i.time);
+            let animation = self.tree_animation.take().filter(|a| {
+                self.scroll_to.is_none() && a.openness(now) != if a.closing { 0.0 } else { 1.0 }
+            });
+            let mut openness = 1.0;
+            let fixed = [Band::fixed(0..self.visible.len())];
+            let bands = if let Some(a) = &animation {
+                ui.ctx().request_repaint();
+                openness = a.openness(now);
+                &a.bands[..]
+            } else {
+                &fixed[..]
+            };
+            let spacing = ui.spacing().item_spacing.y;
+            let stride = ROW_HEIGHT + spacing;
             let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
             if let Some(target) = self.scroll_to.take() {
                 if let Some(index) = self.visible.iter().position(|row| row.node == target) {
-                    let stride = ROW_HEIGHT + ui.spacing().item_spacing.y;
                     scroll = scroll.vertical_scroll_offset(
                         (index as f32 * stride - (ui.available_height() - stride) / 2.0).max(0.0),
                     );
                 }
             }
-            scroll.show_rows(ui, ROW_HEIGHT, row_count, |ui, range| {
-                for index in range {
-                    self.draw_row(ui, index, busy.is_none());
+            scroll.show_viewport(ui, |ui, viewport| {
+                let height = bands.last().map_or(0.0, |b| b.bottom(openness) * stride);
+                ui.set_height((height - spacing).max(0.0));
+                let origin = ui.max_rect().min;
+                let closing = animation.as_ref().is_some_and(|a| a.closing);
+                let first =
+                    bands.partition_point(|b| b.bottom(openness) * stride <= viewport.top());
+                for band in &bands[first..] {
+                    let top = band.top(openness) * stride;
+                    if top >= viewport.bottom() {
+                        break;
+                    }
+                    let bottom = band.bottom(openness) * stride;
+                    let start = ((viewport.top() - top) / stride).floor() as usize;
+                    let end = ((viewport.bottom().min(bottom) - top) / stride).ceil() as usize;
+                    for offset in start..end.min(band.rows.len()) {
+                        let index = band.rows.start + offset;
+                        let live = band.live_index(index, closing);
+                        let row = match live {
+                            Some(i) => &self.visible[i],
+                            None => &animation.as_ref().unwrap().outgoing[index],
+                        };
+                        let y = origin.y + top + offset as f32 * stride;
+                        let rect = Rect::from_min_size(
+                            Pos2::new(origin.x, y),
+                            Vec2::new(ui.max_rect().width(), ROW_HEIGHT),
+                        );
+                        let mut clip = rect.intersect(ui.clip_rect());
+                        clip.max.y = clip.max.y.min(origin.y + bottom);
+                        if !clip.is_positive() {
+                            continue;
+                        }
+                        let node = row.node;
+                        let interactive = live.is_some() && busy.is_none();
+                        let response = ui.interact(
+                            clip,
+                            ui.make_persistent_id(("tree_row", node)),
+                            if interactive {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            },
+                        );
+                        let mut painter = ui.painter().with_clip_rect(clip);
+                        if band.changing {
+                            painter.multiply_opacity(openness);
+                        }
+                        let expander =
+                            if animation.as_ref().and_then(|a| a.moving_expander) == Some(node) {
+                                openness
+                            } else {
+                                f32::from(row.expanded)
+                            };
+                        let expander_clicked =
+                            self.paint_row(ui, row, rect, &painter, expander, &response);
+                        if let Some(index) = live.filter(|_| interactive) {
+                            self.handle_row(index, expander_clicked, response);
+                        }
+                    }
                 }
             });
+            self.tree_animation = animation;
+            if let Some(label) = busy.filter(|_| self.busy_indicator_due(ui.ctx())) {
+                egui::Area::new(egui::Id::unique("tree_job_progress"))
+                    .anchor(egui::Align2::RIGHT_BOTTOM, [-8.0, -8.0])
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(label);
+                            });
+                        });
+                    });
+            }
         });
     }
 
@@ -272,7 +352,7 @@ impl App {
     /// because the bundled fonts have no glyph for those code points: epaint
     /// falls back to the `.notdef` "tofu" box, which reads as a missing
     /// indicator instead of an expander.
-    fn draw_expander(painter: &egui::Painter, center: Pos2, expanded: bool, color: Color32) {
+    fn draw_expander(painter: &egui::Painter, center: Pos2, openness: f32, color: Color32) {
         let pixels_per_point = painter.ctx().pixels_per_point();
         let rect = Rect::from_center_size(center, Vec2::splat(TREE_EXPANDER_SIZE))
             .round_to_pixels(pixels_per_point);
@@ -297,19 +377,25 @@ impl App {
             Pos2::new(rect.left() + inset, center.y - 0.5),
             Pos2::new(rect.right() - inset, center.y + 0.5),
         );
-        if !expanded {
+        if openness < 1.0 {
+            let half_arm = (rect.height() / 2.0 - inset) * (1.0 - openness);
             arm(
-                Pos2::new(center.x - 0.5, rect.top() + inset),
-                Pos2::new(center.x + 0.5, rect.bottom() - inset),
+                Pos2::new(center.x - 0.5, center.y - half_arm),
+                Pos2::new(center.x + 0.5, center.y + half_arm),
             );
         }
     }
 
-    fn draw_row(&mut self, ui: &mut egui::Ui, index: usize, interactive: bool) {
-        let row = &self.visible[index];
+    fn paint_row(
+        &self,
+        ui: &egui::Ui,
+        row: &VisibleRow,
+        rect: Rect,
+        painter: &egui::Painter,
+        openness: f32,
+        response: &egui::Response,
+    ) -> bool {
         let (node, depth) = (row.node, row.depth);
-        let width = ui.available_width();
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
 
         let selected = self.selected.contains(&node);
         let text_color = if selected {
@@ -318,7 +404,6 @@ impl App {
             ui.visuals().text_color()
         };
         let has_children = row.has_children;
-        let expanded = row.expanded;
 
         // One geometry for both painting and hit-testing, so the box the user
         // sees is exactly the box that responds to clicks.
@@ -338,7 +423,6 @@ impl App {
             .unwrap_or(false);
 
         {
-            let painter = ui.painter();
             if selected {
                 painter.rect_filled(rect, 0.0, Color32::from_rgb(0, 120, 215));
             } else if response.hovered() {
@@ -353,7 +437,7 @@ impl App {
                 } else {
                     ui.visuals().weak_text_color()
                 };
-                Self::draw_expander(painter, expander_center, expanded, expander_color);
+                Self::draw_expander(painter, expander_center, openness, expander_color);
             }
 
             let mut x = gutter_left + TREE_INDENT;
@@ -379,16 +463,20 @@ impl App {
             );
         }
 
-        if !interactive {
-            return;
-        }
+        expander_clicked
+    }
+
+    fn handle_row(&mut self, index: usize, expander_clicked: bool, response: egui::Response) {
+        let row = &self.visible[index];
+        let node = row.node;
+        let has_children = row.has_children;
         if response.clicked() {
-            let modifiers = ui.input(|input| input.modifiers);
+            let modifiers = response.ctx.input(|input| input.modifiers);
             if expander_clicked && has_children {
                 self.select_single(node);
                 self.toggle_expand(node);
             } else if modifiers.command {
-                if selected {
+                if self.selected.contains(&node) {
                     self.selected.retain(|&id| id != node);
                     if self.primary == Some(node) {
                         self.primary = self.selected.last().copied();
@@ -420,7 +508,7 @@ impl App {
             }
         }
 
-        if response.double_clicked() {
+        if response.double_clicked() && !(expander_clicked && has_children) {
             self.select_single(node);
             self.pending.push(Action::EditValue);
         }

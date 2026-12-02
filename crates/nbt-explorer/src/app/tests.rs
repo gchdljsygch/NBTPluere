@@ -16,6 +16,99 @@ fn finish_jobs(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+fn render_frame(
+    app: &mut App,
+    ctx: &egui::Context,
+    time: f64,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let input = egui::RawInput {
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest())
+    });
+    output.textures_delta.clear();
+    output
+}
+
+fn text_position(frame: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+    frame.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
+        _ => None,
+    })
+}
+
+#[test]
+fn expander_click_and_keyboard_reversal_animate_the_subtree_in_place() {
+    use nbt_model::format::{Tag, TagCompound};
+    let ctx = egui::Context::default();
+    let mut app = App::new(icons::Icons::load(&ctx), settings::Settings::default());
+    let mut compound = TagCompound::new();
+    for i in 0..4 {
+        compound.add(&format!("Child{i}"), Tag::Int(i));
+    }
+    let parent = app.store.add_root(NodeKind::Tag {
+        tag: nbt_model::shared::tag_to_shared(&Tag::Compound(compound)),
+    });
+    app.store.add_root(NodeKind::Directory {
+        path: "Tail".into(),
+    });
+    finish_jobs(&mut app, &ctx);
+    let label = app.store.node_display(parent);
+    let initial = render_frame(&mut app, &ctx, 1.0, vec![]);
+    let parent_pos = text_position(&initial, &label).unwrap();
+    let tail_y = text_position(&initial, "Tail").unwrap().y;
+    let pos = parent_pos + egui::vec2(-30.0, 7.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    render_frame(
+        &mut app,
+        &ctx,
+        1.01,
+        vec![egui::Event::PointerMoved(pos), button(true)],
+    );
+    render_frame(&mut app, &ctx, 1.02, vec![button(false)]);
+    finish_jobs(&mut app, &ctx);
+    assert_eq!(app.primary, Some(parent));
+    assert!(app.store.is_expanded(parent));
+    let mid = render_frame(&mut app, &ctx, 1.11, vec![]);
+    let mid_y = text_position(&mid, "Tail").unwrap().y;
+    assert_eq!(text_position(&mid, &label), Some(parent_pos));
+    assert!(mid_y > tail_y && mid_y < tail_y + 4.0 * (tail_y - parent_pos.y));
+    assert!(text_position(&mid, "Child0: 0").is_some());
+    assert!(text_position(&mid, "Child3: 3").is_none());
+
+    let left = egui::Event::Key {
+        key: Key::ArrowLeft,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let reversing = render_frame(&mut app, &ctx, 1.12, vec![left]);
+    finish_jobs(&mut app, &ctx);
+    assert!(!app.store.is_expanded(parent));
+    let closing = render_frame(&mut app, &ctx, 1.12, vec![]);
+    assert_eq!(
+        text_position(&closing, "Tail"),
+        text_position(&reversing, "Tail")
+    );
+    let later = render_frame(&mut app, &ctx, 1.15, vec![]);
+    assert!(text_position(&later, "Tail").unwrap().y < text_position(&closing, "Tail").unwrap().y);
+    assert!(text_position(&later, "Child0: 0").is_some());
+    let closed = render_frame(&mut app, &ctx, 1.5, vec![]);
+    assert_eq!(text_position(&closed, "Tail").unwrap().y, tail_y);
+    assert!(text_position(&closed, "Child0: 0").is_none());
+    assert!(app.tree_animation.is_none());
+}
+
 #[test]
 fn busy_tree_can_render_while_worker_exclusively_owns_document() {
     let ctx = egui::Context::default();
@@ -35,6 +128,7 @@ fn busy_tree_can_render_while_worker_exclusively_owns_document() {
     let ui_thread = std::thread::current().id();
     let (release, wait) = std::sync::mpsc::channel();
     let first = app.visible[1].node;
+    let idle_frame = render_frame(&mut app, &ctx, 1.0, vec![]);
     app.schedule(
         "Renaming...",
         move |store| {
@@ -47,9 +141,16 @@ fn busy_tree_can_render_while_worker_exclusively_owns_document() {
     );
     let busy = app.poll_jobs(&ctx);
     assert_eq!(busy, Some("Renaming..."));
-    ctx.run_ui(egui::RawInput::default(), |ui| app.draw_tree(ui, busy))
-        .textures_delta
-        .clear();
+    for time in [1.01, 1.5] {
+        let busy_frame = render_frame(&mut app, &ctx, time, vec![]);
+        for label in ["File", "Tag0: 0"] {
+            let idle_position = text_position(&idle_frame, label).unwrap();
+            assert_eq!(text_position(&busy_frame, label), Some(idle_position));
+        }
+        if time < 1.25 {
+            assert!(text_position(&busy_frame, "Renaming...").is_none());
+        }
+    }
     assert_eq!(old_rows, app.visible.as_ptr());
     release.send(()).unwrap();
     finish_jobs(&mut app, &ctx);

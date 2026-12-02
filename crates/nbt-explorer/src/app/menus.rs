@@ -3,7 +3,8 @@ use crate::{icons, settings};
 use eframe::egui::{self, Vec2};
 use nbt_model::{NodeId, NodeKind, NodeStore, TagType};
 
-struct StateFlags {
+#[derive(Default)]
+pub(super) struct StateFlags {
     save: bool,
     delete: bool,
     cut: bool,
@@ -89,7 +90,7 @@ impl App {
         self.store.can_paste(node, self.clipboard_data.as_ref())
     }
 
-    fn state_flags(&self) -> StateFlags {
+    pub(super) fn state_flags(&self) -> StateFlags {
         let single = self.single();
         let any = |test: &dyn Fn(&NodeStore, NodeId) -> bool| {
             single.map(|node| test(&self.store, node)).unwrap_or(false)
@@ -122,7 +123,7 @@ impl App {
 
     pub(super) fn draw_menu(&mut self, root: &mut egui::Ui) {
         let mut action: Option<Action> = None;
-        let flags = self.state_flags();
+        let flags = &self.command_flags;
         let recent_files = self.settings.recent_files.clone();
         let recent_dirs = self.settings.recent_directories.clone();
         let ui_scale = self.ui_scale;
@@ -284,14 +285,14 @@ impl App {
             });
         });
 
-        if let Some(action) = action {
+        if let Some(action) = action.filter(|_| self.jobs_idle()) {
             self.pending.push(action);
         }
     }
 
     pub(super) fn draw_toolbar(&mut self, root: &mut egui::Ui) {
         let mut action: Option<Action> = None;
-        let flags = self.state_flags();
+        let flags = &self.command_flags;
         let find_next_button = flags.find || flags.find_next;
         let icons = &self.icons;
 
@@ -389,7 +390,7 @@ impl App {
             });
         });
 
-        if let Some(action) = action {
+        if let Some(action) = action.filter(|_| self.jobs_idle()) {
             self.pending.push(action);
         }
     }

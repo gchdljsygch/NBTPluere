@@ -34,6 +34,8 @@ pub(super) struct App {
     primary: Option<NodeId>,
     anchor: Option<NodeId>,
     visible: Vec<VisibleRow>,
+    tree_animation: Option<tree::TreeAnimation>,
+    command_flags: menus::StateFlags,
     scroll_to: Option<NodeId>,
 
     dialog: Option<Dialog>,
@@ -65,6 +67,8 @@ impl App {
             primary: None,
             anchor: None,
             visible: Vec::new(),
+            tree_animation: None,
+            command_flags: Default::default(),
             scroll_to: None,
             dialog: None,
             message: None,
@@ -97,6 +101,8 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.exit_after_job = true;
             }
+            self.draw_menu(root);
+            self.draw_toolbar(root);
             self.draw_tree(root, Some(label));
             return;
         }
@@ -120,6 +126,7 @@ impl eframe::App for App {
             }
         }
 
+        self.command_flags = self.state_flags();
         self.draw_menu(root);
         self.draw_toolbar(root);
         self.draw_tree(root, None);

@@ -5,7 +5,7 @@ use super::{
     App,
 };
 use eframe::egui;
-use nbt_model::NodeStore;
+use nbt_model::{NodeId, NodeStore};
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver};
@@ -20,8 +20,30 @@ struct JobResult {
 
 #[derive(Default)]
 pub(super) struct Jobs {
-    queue: VecDeque<(&'static str, Work)>,
-    running: Option<(&'static str, Receiver<JobResult>)>,
+    queue: VecDeque<(JobKind, Work)>,
+    running: Option<(JobKind, Receiver<JobResult>)>,
+    started: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum JobKind {
+    Background(&'static str),
+    ExpandCollapse(NodeId),
+}
+
+impl From<&'static str> for JobKind {
+    fn from(label: &'static str) -> Self {
+        Self::Background(label)
+    }
+}
+
+impl JobKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Background(label) => label,
+            Self::ExpandCollapse(_) => "Updating tree...",
+        }
+    }
 }
 
 impl App {
@@ -30,12 +52,12 @@ impl App {
     }
     pub(super) fn schedule<T: Send + 'static>(
         &mut self,
-        label: &'static str,
+        kind: impl Into<JobKind>,
         work: impl FnOnce(&mut NodeStore) -> T + Send + 'static,
         finish: impl FnOnce(&mut App, T) + Send + 'static,
     ) {
         self.jobs.queue.push_back((
-            label,
+            kind.into(),
             Box::new(move |store| {
                 let value = work(store);
                 Box::new(move |app| finish(app, value))
@@ -44,23 +66,35 @@ impl App {
     }
 
     pub(super) fn poll_jobs(&mut self, ctx: &egui::Context) -> Option<&'static str> {
-        if let Some((label, rx)) = &self.jobs.running {
+        if let Some((kind, rx)) = &self.jobs.running {
             match rx.try_recv() {
                 Ok(JobResult {
                     store,
                     rows,
                     finish,
                 }) => {
+                    let kind = *kind;
                     self.jobs.running = None;
                     self.store = store;
                     if let Some(rows) = rows {
-                        self.visible = rows;
+                        let old = std::mem::replace(&mut self.visible, rows);
+                        self.tree_animation = match kind {
+                            JobKind::ExpandCollapse(node) => super::tree::TreeAnimation::between(
+                                node,
+                                old,
+                                &self.visible,
+                                self.tree_animation.as_ref(),
+                                ctx.input(|i| i.time),
+                                ctx.global_style().animation_time,
+                            ),
+                            JobKind::Background(_) => None,
+                        };
                         self.visible_revision = self.store.revision();
                     }
                     finish(self);
                     self.prune_selection();
                 }
-                Err(mpsc::TryRecvError::Empty) => return Some(label),
+                Err(mpsc::TryRecvError::Empty) => return Some(kind.label()),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     unreachable!("worker returns the arena on unwind")
                 }
@@ -69,12 +103,13 @@ impl App {
         if self.jobs.queue.is_empty() && self.visible_revision != self.store.revision() {
             self.schedule("Updating tree...", |_| (), |_, _| ());
         }
-        let (label, work) = self.jobs.queue.pop_front()?;
+        let (kind, work) = self.jobs.queue.pop_front()?;
         let mut store = std::mem::take(&mut self.store);
         let revision = self.visible_revision;
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
-        self.jobs.running = Some((label, rx));
+        self.jobs.started = ctx.input(|i| i.time);
+        self.jobs.running = Some((kind, rx));
         std::thread::spawn(move || {
             let result = catch_unwind(AssertUnwindSafe(|| {
                 let finish = work(&mut store);
@@ -94,6 +129,14 @@ impl App {
             });
             ctx.request_repaint();
         });
-        Some(label)
+        Some(kind.label())
+    }
+
+    pub(super) fn busy_indicator_due(&self, ctx: &egui::Context) -> bool {
+        let remaining = 0.25 - (ctx.input(|i| i.time) - self.jobs.started);
+        if remaining > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+        }
+        remaining <= 0.0
     }
 }
