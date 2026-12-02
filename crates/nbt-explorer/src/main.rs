@@ -37,6 +37,9 @@ use hex_editor::HexEditorState;
 use replace_view::{ReplaceAction, ReplaceWindow};
 
 const APP_TITLE: &str = "NBTExplorer";
+/// Client size of the WinForms original at 100% scale, in egui points.
+const WINDOW_SIZE: [f32; 2] = [619.0, 423.0];
+const MIN_WINDOW_SIZE: [f32; 2] = [320.0, 200.0];
 const ROW_HEIGHT: f32 = 18.0;
 /// Left padding of a tree row, before the depth indentation.
 const TREE_ROW_PADDING: f32 = 4.0;
@@ -47,19 +50,33 @@ const TREE_EXPANDER_SIZE: f32 = 9.0;
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let settings = settings::Settings::load();
+    let ui_scale = settings.ui_scale;
+    // Viewport sizes are egui points and are multiplied by the zoom factor
+    // when eframe creates the window (the zoom factor is still 1.0 at that
+    // point), so the initial size is pre-multiplied to keep the same amount of
+    // content visible after the larger scale is applied.
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_TITLE)
-            .with_inner_size([619.0, 423.0])
-            .with_min_inner_size([320.0, 200.0]),
+            .with_inner_size([WINDOW_SIZE[0] * ui_scale, WINDOW_SIZE[1] * ui_scale])
+            .with_min_inner_size([MIN_WINDOW_SIZE[0] * ui_scale, MIN_WINDOW_SIZE[1] * ui_scale]),
         ..Default::default()
     };
     eframe::run_native(
         APP_TITLE,
         options,
         Box::new(move |creation_context| {
-            let icons = icons::Icons::load(&creation_context.egui_ctx);
-            Ok(Box::new(App::new(args.clone(), icons)))
+            let ctx = &creation_context.egui_ctx;
+            // Applied from the first pass on, so fonts, icons, paddings and
+            // hit targets all start out at the saved size.
+            ctx.set_zoom_factor(ui_scale);
+            // The port persists the scale itself (see `App::set_ui_scale`), so
+            // `Ctrl +`/`Ctrl -`/`Ctrl 0` are handled by the app instead of
+            // egui's built-in zoom shortcuts, which would forget the value.
+            ctx.options_mut(|options| options.zoom_with_keyboard = false);
+            let icons = icons::Icons::load(ctx);
+            Ok(Box::new(App::new(args.clone(), icons, settings)))
         }),
     )
 }
@@ -91,6 +108,10 @@ enum Action {
     Replace,
     ChunkFinder,
     About,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    SetUiScale(f32),
     Exit,
 }
 
@@ -124,6 +145,8 @@ struct App {
     store: NodeStore,
     icons: icons::Icons,
     settings: settings::Settings,
+    /// Interface scale currently applied to the egui context.
+    ui_scale: f32,
 
     selected: Vec<NodeId>,
     primary: Option<NodeId>,
@@ -146,11 +169,13 @@ struct App {
 }
 
 impl App {
-    fn new(args: Vec<String>, icons: icons::Icons) -> App {
+    fn new(args: Vec<String>, icons: icons::Icons, settings: settings::Settings) -> App {
+        let ui_scale = settings.ui_scale;
         let mut app = App {
             store: NodeStore::new(),
             icons,
-            settings: settings::Settings::load(),
+            settings,
+            ui_scale,
             selected: Vec::new(),
             primary: None,
             anchor: None,
@@ -378,6 +403,16 @@ impl App {
                 self.dialog = Some(Dialog::ChunkFinder(ChunkFinderState::new(self.primary)));
             }
             Action::About => self.dialog = Some(Dialog::About),
+            Action::ZoomIn => {
+                let scale = settings::step_ui_scale(self.ui_scale, 1);
+                self.set_ui_scale(scale, ctx);
+            }
+            Action::ZoomOut => {
+                let scale = settings::step_ui_scale(self.ui_scale, -1);
+                self.set_ui_scale(scale, ctx);
+            }
+            Action::ZoomReset => self.set_ui_scale(settings::DEFAULT_UI_SCALE, ctx),
+            Action::SetUiScale(scale) => self.set_ui_scale(scale, ctx),
             Action::Exit => {
                 if self.store.has_modifications() {
                     self.message = Some(MessageBoxState {
@@ -395,6 +430,20 @@ impl App {
         if self.close_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+
+    /// Applies a new interface scale (egui zoom factor) and stores it, so the
+    /// size survives a restart.  Everything the app draws - fonts, icons,
+    /// paddings and hit targets - is in egui points and scales with it.
+    fn set_ui_scale(&mut self, scale: f32, ctx: &egui::Context) {
+        let scale = settings::clamp_ui_scale(scale);
+        if (scale - self.ui_scale).abs() < 0.0005 {
+            return;
+        }
+        self.ui_scale = scale;
+        ctx.set_zoom_factor(scale);
+        self.settings.ui_scale = scale;
+        self.settings.save();
     }
 
     fn open_in_explorer(&mut self, path: &Path) {
@@ -1760,6 +1809,7 @@ fn toolbar_button(
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
+        self.handle_zoom_shortcuts(&ctx);
         self.handle_shortcuts(&ctx);
         self.handle_tree_keys(&ctx);
         self.handle_dropped_files(&ctx);
@@ -1915,6 +1965,39 @@ impl App {
         }
     }
 
+    /// `Ctrl +`, `Ctrl -` and `Ctrl 0` resize the whole interface, like in a
+    /// browser.  They are handled here instead of through egui's built-in
+    /// keyboard zoom (`Options::zoom_with_keyboard`, disabled in `main`) so the
+    /// value can be persisted and `Ctrl 0` restores the app's default scale
+    /// rather than 100%.
+    fn handle_zoom_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let zoom_in = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::Plus);
+        let zoom_in_equals = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::Equals);
+        let zoom_out = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::Minus);
+        let zoom_reset = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::Num0);
+        let (zoom_in_pressed, zoom_out_pressed, reset_pressed) = ctx.input_mut(|input| {
+            let zoom_in_pressed =
+                input.consume_shortcut(&zoom_in) || input.consume_shortcut(&zoom_in_equals);
+            (
+                zoom_in_pressed,
+                input.consume_shortcut(&zoom_out),
+                input.consume_shortcut(&zoom_reset),
+            )
+        });
+        if reset_pressed {
+            self.set_ui_scale(settings::DEFAULT_UI_SCALE, ctx);
+        } else if zoom_in_pressed {
+            let scale = settings::step_ui_scale(self.ui_scale, 1);
+            self.set_ui_scale(scale, ctx);
+        } else if zoom_out_pressed {
+            let scale = settings::step_ui_scale(self.ui_scale, -1);
+            self.set_ui_scale(scale, ctx);
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.dialog.is_some() || self.message.is_some() || self.replace_window.is_some() {
             return;
@@ -1987,6 +2070,7 @@ impl App {
         let flags = self.state_flags();
         let recent_files = self.settings.recent_files.clone();
         let recent_dirs = self.settings.recent_directories.clone();
+        let ui_scale = self.ui_scale;
 
         egui::Panel::top("menu_bar").show(root, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
@@ -2075,6 +2159,43 @@ impl App {
                     if menu_entry(ui, "Move Down", "Ctrl+Down", flags.move_down) {
                         action = Some(Action::MoveDown);
                         ui.close();
+                    }
+                });
+
+                ui.menu_button("View", |ui| {
+                    // Everything the app draws is in egui points, so one zoom
+                    // factor resizes the text, the icons and the spacing
+                    // together.  The choice is written to settings.ini.
+                    if menu_entry(ui, "Zoom In", "Ctrl++", ui_scale < settings::MAX_UI_SCALE) {
+                        action = Some(Action::ZoomIn);
+                        ui.close();
+                    }
+                    if menu_entry(ui, "Zoom Out", "Ctrl+-", ui_scale > settings::MIN_UI_SCALE) {
+                        action = Some(Action::ZoomOut);
+                        ui.close();
+                    }
+                    if menu_entry(
+                        ui,
+                        "Reset Zoom",
+                        "Ctrl+0",
+                        (ui_scale - settings::DEFAULT_UI_SCALE).abs() > 0.0005,
+                    ) {
+                        action = Some(Action::ZoomReset);
+                        ui.close();
+                    }
+                    ui.separator();
+                    for percent in [100_u32, 125, 150, 175, 200] {
+                        let scale = percent as f32 / 100.0;
+                        let selected = (ui_scale - scale).abs() < 0.0005;
+                        let label = if (scale - settings::DEFAULT_UI_SCALE).abs() < 0.0005 {
+                            format!("{percent}% (Default)")
+                        } else {
+                            format!("{percent}%")
+                        };
+                        if ui.selectable_label(selected, label).clicked() {
+                            action = Some(Action::SetUiScale(scale));
+                            ui.close();
+                        }
                     }
                 });
 

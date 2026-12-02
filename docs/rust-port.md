@@ -73,7 +73,7 @@ cargo build --release
 1. **GUI 框架**：原版为 WinForms（Windows）与 MonoMac（macOS）两套原生 UI；Rust 版是单一跨平台 egui 应用。窗口布局、菜单/工具栏顺序、功能与字符串保持一致，但控件外观、图标渲染、对话框为 egui 模态窗口。规则/替换工具条用带 tooltip 的文字按钮代替原版图标按钮。
 2. **剪贴板**：原版把 `NbtClipboardDataWin` 通过 .NET `BinaryFormatter` 放入 Windows 自定义剪贴板格式（`NBTExplorer.Windows.NbtClipboardDataWin`），跨进程/跨版本不可移植。Rust 版使用文本格式
    `NBTExplorer1:<base64(name)>:<base64(NBT 字节)>`，可与 Rust 版互相复制粘贴，但**不能**与原版 NBTExplorer 的剪贴板互通。
-3. **设置存储**：原版用 .NET user.config；Rust 版写 `%APPDATA%\NBTExplorer\settings.ini`（非 Windows 为 `$XDG_CONFIG_HOME/nbtexplorer/settings.ini`）。只持久化 `RecentFiles`/`RecentDirectories` 两个列表，与原版 `Settings.settings` 相同。
+3. **设置存储**：原版用 .NET user.config；Rust 版写 `%APPDATA%\NBTExplorer\settings.ini`（非 Windows 为 `$XDG_CONFIG_HOME/nbtexplorer/settings.ini`）。持久化 `RecentFiles`/`RecentDirectories` 两个列表（与原版 `Settings.settings` 相同），另加一个 `[ui] scale` 保存界面缩放。
 4. **搜索取消框**：原版在后台线程搜索并弹出 `Searching...` 取消窗口；Rust 版同步遍历（本地 NBT 通常很快），不显示取消窗口，结果与顺序一致。
 5. **排序/大小写折叠**：原版使用 .NET 区域性比较（`String.Compare`/`CompareInfo.IndexOf(IgnoreCase)`）。Rust 版用 Unicode 码位排序与 `to_lowercase()` 子串匹配作为近似；ASCII NBT 键完全一致，极端非 ASCII 键的排序可能与特定系统区域设置不同。`NaturalComparer` 的数字分段与空格去除逻辑完整复刻。
 6. **数值解析**：实现了 `NumberStyles.Float | AllowThousands` 的常用子集（前后空白、前导/后置小数点、指数、千位分隔符、NaN/Infinity、溢出视为失败）。极小众格式（如区域设置特有的负号）未覆盖。
@@ -82,6 +82,7 @@ cargo build --release
 9. **Mac 原生界面**：未单独移植 MonoMac 版本；统一 GUI 可在 macOS 构建运行。
 10. **异常表现**：原版很多错误路径会以未捕获异常结束（打印 .NET 堆栈）。Rust 版在 CLI 中打印 `Unhandled exception: ...` 并以 2 退出，在 GUI 中弹出消息框或 `eprintln!`。
 11. **`nbtutil` 未知选项**：原版 NDesk 抛出未捕获异常；Rust 版打印 `No option found for: ...` 并退出 2。
+12. **界面缩放**：原版按系统 DPI 与字号自动缩放，没有手动入口。Rust 版默认以 125% 绘制（`settings::DEFAULT_UI_SCALE`，文字、图标、行高与点击区域一起放大，窗口初始尺寸同步预乘），并新增 `View` 菜单：`Zoom In`/`Zoom Out`/`Reset Zoom`（`Ctrl +`、`Ctrl -`、`Ctrl 0`）与 100%–200% 预设，选择写入 `settings.ini`。`Ctrl 0` 恢复到默认 125% 而非 100%。
 
 ## 测试
 
@@ -94,7 +95,7 @@ cargo test -p nbt-util     # CLI 端到端（打印、setvalue、setlist、json�
 cargo test -p nbt-explorer # 十六进制/文本转换
 ```
 
-当前测试覆盖 111 个用例，包括：
+当前测试覆盖 117 个用例，包括：
 
 * NBT 往返与二进制稳定、超长字符串回绕、`TAG_END` 列表、重复键覆盖、.NET 字典槽位复用顺序
 * gzip/zlib/deflate/未压缩读写、自动探测
@@ -103,6 +104,7 @@ cargo test -p nbt-explorer # 十六进制/文本转换
 * region chunk 编辑与延迟删除
 * 搜索规则/名称-值搜索/替换添加与 `SyncTag`
 * CLI 输出文本、类型前缀、JSON 内容与不截断行为、通配符路径
+* 界面缩放的默认值、`settings.ini` 中 `[ui] scale` 的解析/回写/越界与非法值处理、缩放步进
 
 `crates/nbt-util/examples/make_fixture.rs` 可快速生成一个测试用 `level.dat`，`make_region.rs` 生成含三个区块的 `r.0.0.mca`：
 

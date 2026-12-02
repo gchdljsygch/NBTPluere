@@ -84,7 +84,7 @@ impl Icons {
                 source_size: egui::vec2(width as f32, height as f32),
                 pixels,
             };
-            let handle = ctx.load_texture(*name, color_image, TextureOptions::NEAREST);
+            let handle = ctx.load_texture(*name, color_image, TextureOptions::LINEAR);
             textures.insert(*name, handle);
         }
         Icons { textures }

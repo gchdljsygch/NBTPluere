@@ -690,6 +690,7 @@ _menuItemFindNext = (_searchState != null)
 - 菜单启用状态按“分支 C（最终结果）”实现：单选按能力位，多选只有 Delete，无选中时只保留 Open/Save(按修改)/Recent/Exit/About/Replace/ChunkFinder。
 - 模态对话框：`egui::Modal`；Edit String 用多行 TextEdit（Enter 不确认），其它单行对话框 Enter 确认、Escape 取消。
 - 查找替换为非模态 `egui::Window`；规则编辑器/替换标签编辑器为嵌套 Modal。
+- 界面缩放：默认 125%（`settings::DEFAULT_UI_SCALE`），用 egui 的全局 zoom factor 实现，因此文字、图标、行高、内边距和点击区域一起放大；窗口初始尺寸按同一比例预乘，内容区域与 100% 时一致。原版没有 `View` 菜单，这是为可读性新增的差异：`View → Zoom In / Zoom Out / Reset Zoom`（`Ctrl +`、`Ctrl -`、`Ctrl 0`）与 100%–200% 预设，选择写入 `settings.ini` 的 `[ui] scale`，下次启动沿用。图标改用线性过滤，分数倍缩放时比最近邻更平滑。
 - 风险/已知近似：非 ASCII 键的排序与大小写折叠、浮点 G7/G15 的最短表示边界、HexBox 的插入模式细节、树控件的键盘类型跳转（已实现首字符跳转，未实现大小写敏感差异）、规则树图标缺失。
 
 <!-- RUST-PORT-END -->

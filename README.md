@@ -18,6 +18,7 @@ NBTExplorer 是一个开源的 NBT 编辑器，用于查看和编辑 Minecraft �
 * Minecraft anvil 文件（`*.mca`）
 * Cubic Chunks region 文件（`r2.*.mcr` / `r2.*.mca`，256 字节扇区）
 * 目录树浏览、搜索、查找替换、区块查找、十六进制/文本数组编辑
+* 界面缩放：默认 125%，`View` 菜单或 `Ctrl +` / `Ctrl -` / `Ctrl 0` 可把文字与图标整体调大或调小，设置会记住
 
 ## 目录结构
 
