@@ -106,6 +106,10 @@ impl RegionFile {
             .open(&path)
             .map_err(|e| NbtError::Region(format!("Could not open region file: {e}")))?;
 
+        Self::from_file(path, file, sector_bytes, cubic)
+    }
+
+    fn from_file(path: PathBuf, file: File, sector_bytes: usize, cubic: bool) -> Result<Self> {
         let mut region = RegionFile {
             path,
             file: Some(file),
@@ -120,6 +124,38 @@ impl RegionFile {
         };
         region.read_file()?;
         Ok(region)
+    }
+
+    /// Apply a whole editor save to a private copy, then switch all users of
+    /// this region to the committed file handle and its new sector tables.
+    pub fn edit_atomically(&mut self, edit: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let path = self.path.clone();
+        self.file_mut()?;
+        let staged = crate::atomic_save::replace(&path, |file| {
+            std::io::copy(&mut File::open(&path)?, file)?;
+            let mut region = Self::from_file(
+                path.clone(),
+                file.try_clone()?,
+                self.sector_bytes,
+                self.cubic,
+            )?;
+            edit(&mut region)?;
+            // Windows requires our destination handle to be closed during replacement.
+            self.close();
+            Ok(region)
+        });
+        match staged {
+            Ok(region) => {
+                *self = region;
+                Ok(())
+            }
+            Err(error) => {
+                if self.file.is_none() {
+                    self.file = Some(OpenOptions::new().read(true).write(true).open(path)?);
+                }
+                Err(error)
+            }
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -352,7 +388,9 @@ impl RegionFile {
 
         // Maximum chunk size is 1 MiB (256 sectors).
         if sectors_needed >= 256 {
-            return Ok(());
+            return Err(NbtError::Region(format!(
+                "Chunk ({x}, {z}) exceeds the sector limit"
+            )));
         }
 
         let header_sectors = self.header_sectors();

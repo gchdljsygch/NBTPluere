@@ -493,55 +493,38 @@ pub fn walk<F, G, H>(
     G: FnMut(&mut NodeStore, NodeId),
     H: FnMut(&mut NodeStore, NodeId),
 {
-    walk_node(store, root, terminate, test, discover, collapse);
-}
-
-fn walk_node<F, G, H>(
-    store: &mut NodeStore,
-    id: NodeId,
-    terminate: bool,
-    test: &mut F,
-    discover: &mut G,
-    collapse: &mut H,
-) -> bool
-where
-    F: FnMut(&mut NodeStore, NodeId) -> bool,
-    G: FnMut(&mut NodeStore, NodeId),
-    H: FnMut(&mut NodeStore, NodeId),
-{
-    if !store.is_alive(id) {
-        return false;
+    enum Step {
+        Enter(NodeId),
+        Collapse(NodeId),
     }
-
-    let was_expanded = store.is_expanded(id);
-    if !was_expanded {
-        if store.expand(id).is_err() {
-            return false;
+    let mut stack = vec![Step::Enter(root)];
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Enter(id) if store.is_alive(id) => {
+                let expanded = store.is_expanded(id);
+                if !expanded && store.expand(id).is_err() {
+                    continue;
+                }
+                if store.is_tag_node(id) && test(store, id) {
+                    discover(store, id);
+                    if terminate {
+                        break;
+                    }
+                }
+                if store.is_alive(id) {
+                    if !expanded {
+                        stack.push(Step::Collapse(id));
+                    }
+                    stack.extend(store.children(id).iter().rev().copied().map(Step::Enter));
+                }
+            }
+            Step::Collapse(id) if store.is_alive(id) && !store.is_modified(id) => {
+                store.collapse(id);
+                collapse(store, id);
+            }
+            _ => {}
         }
     }
-
-    if store.is_tag_node(id) && test(store, id) {
-        discover(store, id);
-        if terminate {
-            return true;
-        }
-    }
-
-    let children = store.children(id).to_vec();
-    for child in children {
-        if !store.is_alive(child) {
-            continue;
-        }
-        if walk_node(store, child, terminate, test, discover, collapse) {
-            return true;
-        }
-    }
-
-    if !was_expanded && !store.is_modified(id) {
-        store.collapse(id);
-        collapse(store, id);
-    }
-    false
 }
 
 /// `NameValueSearchState.TestNode`: case-insensitive substring search over

@@ -62,7 +62,7 @@ cargo build --release
 * **节点能力位**：每种节点的 Copy/Cut/PasteInto/Rename/Edit/Delete/CreateTag/Search/Reorder/Refresh 与 `NodeCapabilities` 一致；`RegionChunkDataNode` 声明 CreateTag 但未实现 `CanCreateTag` 的特例也保留（按钮可用但操作无效）。
 * **显示文本**：`NodeDisplay`/`NodeName`/`NodePathName`/`NodePath`、`# entries`/`bytes`/`integers`/`long integers`、`Chunk [x, z]        in world at (...) `、区域文件名解析、目录路径命名等。
 * **JSON 导出**：`NBTUtil --json` 使用 Substrate `JSONSerializer` 的精确格式（非空容器前的换行、制表符缩进、`{ }`/`[ ]`、只转义引号与控制字符、不转义反斜杠、字节数组不分组缩进），并保留 `File.OpenWrite` 不截断旧文件的怪癖。
-* **搜索规则**：Numeric/String/Wildcard 操作符、大小写不敏感的名称/值搜索（仅按原版 `SearchWorker` 遍历 `TagDataNode`）、分区规则的短路语义、`matchedNodes` 记录、替换时先删除再添加并 `SyncTag`。
+* **搜索规则**：Numeric/String/Wildcard 操作符、大小写不敏感的名称/值搜索（仅按原版 `SearchWorker` 遍历 `TagDataNode`）、分区规则的短路语义、`matchedNodes` 记录、替换时先删除再添加，同时更新已展开的子节点。
 * **GUI 流程**：菜单/工具栏文本、快捷键、未保存修改确认串（`You currently have unsaved changes.  ...`，含两个空格）、校验提示（`You must provide a nonempty name.`、`Duplicate name provided.`、`Size must be a valid integer value.`、`The value is formatted incorrectly for the given type.`、`The value is outside the acceptable range for the given type.`、`End of results`/`End of Results`、`Chunk not found.`）、最近文件/目录（最多 5 条、去重、最新在前）、启动时打开 Minecraft 存档目录、拖放文件打开等。
 * **十六进制编辑器**：`Text View`/`Hex View` 双标签、`RawToText`/`TextToRaw` 的小端有符号转换与每行 16/8/4/2 个元素、状态栏 `0x%04X`/`Element N`/`Insert|Overwrite`、Import/Export 的文件类型判断与错误提示。
 
@@ -74,7 +74,7 @@ cargo build --release
 2. **剪贴板**：原版把 `NbtClipboardDataWin` 通过 .NET `BinaryFormatter` 放入 Windows 自定义剪贴板格式（`NBTExplorer.Windows.NbtClipboardDataWin`），跨进程/跨版本不可移植。Rust 版使用文本格式
    `NBTExplorer1:<base64(name)>:<base64(NBT 字节)>`，可与 Rust 版互相复制粘贴，但**不能**与原版 NBTExplorer 的剪贴板互通。
 3. **设置存储**：原版用 .NET user.config；Rust 版写 `%APPDATA%\NBTExplorer\settings.ini`（非 Windows 为 `$XDG_CONFIG_HOME/nbtexplorer/settings.ini`）。持久化 `RecentFiles`/`RecentDirectories` 两个列表（与原版 `Settings.settings` 相同），另加一个 `[ui] scale` 保存界面缩放。
-4. **搜索取消框**：原版在后台线程搜索并弹出 `Searching...` 取消窗口；Rust 版同步遍历（本地 NBT 通常很快），不显示取消窗口，结果与顺序一致。
+4. **后台操作**。打开、保存、树展开、搜索和替换在后台处理当前文档，包括尚未保存的修改。执行期间可以滚动查看上一次生成的树。操作完成后恢复编辑，并按模型版本更新可见行。
 5. **排序/大小写折叠**：原版使用 .NET 区域性比较（`String.Compare`/`CompareInfo.IndexOf(IgnoreCase)`）。Rust 版用 Unicode 码位排序与 `to_lowercase()` 子串匹配作为近似；ASCII NBT 键完全一致，极端非 ASCII 键的排序可能与特定系统区域设置不同。`NaturalComparer` 的数字分段与空格去除逻辑完整复刻。
 6. **数值解析**：实现了 `NumberStyles.Float | AllowThousands` 的常用子集（前后空白、前导/后置小数点、指数、千位分隔符、NaN/Infinity、溢出视为失败）。极小众格式（如区域设置特有的负号）未覆盖。
 7. **Cubic Chunks 时间戳表**：上游 Substrate 源码读取时间戳表位置为 4096 字节，但写入时使用 `SectorBytes`（256），会覆盖偏移表；Rust 版读写都使用 4096，保证 cubic 文件自洽。经典/anvil 文件二者完全相同。
@@ -83,6 +83,8 @@ cargo build --release
 10. **异常表现**：原版很多错误路径会以未捕获异常结束（打印 .NET 堆栈）。Rust 版在 CLI 中打印 `Unhandled exception: ...` 并以 2 退出，在 GUI 中弹出消息框或 `eprintln!`。
 11. **`nbtutil` 未知选项**：原版 NDesk 抛出未捕获异常；Rust 版打印 `No option found for: ...` 并退出 2。
 12. **界面缩放**：原版按系统 DPI 与字号自动缩放，没有手动入口。Rust 版默认以 125% 绘制（`settings::DEFAULT_UI_SCALE`，文字、图标、行高与点击区域一起放大，窗口初始尺寸同步预乘），并新增 `View` 菜单：`Zoom In`/`Zoom Out`/`Reset Zoom`（`Ctrl +`、`Ctrl -`、`Ctrl 0`）与 100%–200% 预设，选择写入 `settings.ini`。`Ctrl 0` 恢复到默认 125% 而非 100%。
+
+保存普通 NBT、Anvil、经典和 Cubic 区域文件时，编辑器与 CLI 会在同一目录写入临时文件，再原子替换目标。覆盖时，`原文件名.bak` 保留上一版的原始字节。区域文件的一次保存包含全部已修改区块和待删除区块。目录浏览仅探测 NBT 文件头，展开文件时才解析内容。
 
 NBT 读写最多支持 128 层容器。根 Compound 算一层，每嵌套一个 List 或 Compound 再算一层。数组读取按实际收到的数据增长，遇到截断会返回错误。
 
@@ -99,7 +101,7 @@ cargo test -p nbt-util     # CLI 端到端（打印、setvalue、setlist、json�
 cargo test -p nbt-explorer # 十六进制/文本转换
 ```
 
-当前测试覆盖 117 个用例，包括：
+测试覆盖以下行为：
 
 * NBT 往返与二进制稳定、超长字符串回绕、`TAG_END` 列表、重复键覆盖、.NET 字典槽位复用顺序
 * gzip/zlib/deflate/未压缩读写、自动探测

@@ -8,3 +8,4 @@ license.workspace = true
 
 [dependencies]
 nbt-format.workspace = true
+parking_lot = "0.12"

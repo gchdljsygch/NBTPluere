@@ -3,19 +3,38 @@
 //! NBTExplorer's model keeps direct references to the tag objects inside their
 //! parent containers, so renaming/deleting/moving a tag is visible to both the
 //! node and the compound it lives in.  Rust cannot alias owned tags that way,
-//! so the model represents every tag as `Rc<RefCell<TagValue>>`: a compound or
-//! list owns the same `Rc` that its child node holds.
+//! so the model represents every tag as `Arc<SharedCell<TagValue>>`: a compound or
+//! list owns the same `Arc` that its child node holds.
 //!
 //! The compound keeps .NET `Dictionary` enumeration order (see
 //! `nbt_format::compound`), which keeps save output byte-identical.
 
 use crate::natural::natural_compare;
 use nbt_format::{NbtTree, Tag, TagCompound, TagList, TagType};
-use std::cell::RefCell;
+use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
-pub type SharedTag = Rc<RefCell<TagValue>>;
+/// Shared values retain their identity when an editor job takes ownership of the store.
+#[derive(Debug)]
+pub struct SharedCell<T>(RwLock<T>);
+
+impl<T> SharedCell<T> {
+    pub fn new(value: T) -> Self {
+        Self(RwLock::new(value))
+    }
+    pub fn borrow(&self) -> RwLockReadGuard<'_, T> {
+        self.0.read()
+    }
+    pub fn replace(&self, value: T) -> T {
+        std::mem::replace(&mut *self.borrow_mut(), value)
+    }
+    pub fn borrow_mut(&self) -> RwLockWriteGuard<'_, T> {
+        self.0.write()
+    }
+}
+
+pub type SharedTag = Arc<SharedCell<TagValue>>;
 
 #[derive(Clone, Debug)]
 pub enum TagValue {
@@ -57,7 +76,7 @@ impl SharedList {
     }
 
     pub fn index_of_ptr(&self, tag: &SharedTag) -> Option<usize> {
-        self.items.iter().position(|item| Rc::ptr_eq(item, tag))
+        self.items.iter().position(|item| Arc::ptr_eq(item, tag))
     }
 
     /// `TagNodeList.Remove` uses `List.Remove`, i.e. reference equality for
@@ -84,6 +103,8 @@ impl SharedList {
 pub struct SharedCompound {
     entries: Vec<Option<(String, SharedTag)>>,
     index: HashMap<String, usize>,
+    // Slot by tag identity. Aliased values use the original slot-order lookup.
+    by_value: HashMap<usize, usize>,
     free: Vec<usize>,
     len: usize,
 }
@@ -93,6 +114,7 @@ impl SharedCompound {
         SharedCompound {
             entries: Vec::new(),
             index: HashMap::new(),
+            by_value: HashMap::new(),
             free: Vec::new(),
             len: 0,
         }
@@ -131,7 +153,12 @@ impl SharedCompound {
         let key = key.into();
         if let Some(&slot) = self.index.get(&key) {
             if let Some(entry) = self.entries[slot].as_mut() {
-                entry.1 = value;
+                if Arc::ptr_eq(&entry.1, &value) {
+                    return;
+                }
+                let old = std::mem::replace(&mut entry.1, value.clone());
+                self.forget_value(&old);
+                self.index_value(&value, slot);
             }
             return;
         }
@@ -139,13 +166,13 @@ impl SharedCompound {
     }
 
     fn insert_new(&mut self, key: String, value: SharedTag) {
-        let slot = if let Some(slot) = self.free.pop() {
+        let slot = self.free.pop().unwrap_or(self.entries.len());
+        self.index_value(&value, slot);
+        if slot < self.entries.len() {
             self.entries[slot] = Some((key.clone(), value));
-            slot
         } else {
             self.entries.push(Some((key.clone(), value)));
-            self.entries.len() - 1
-        };
+        }
         self.index.insert(key, slot);
         self.len += 1;
     }
@@ -155,7 +182,9 @@ impl SharedCompound {
         let entry = self.entries[slot].take();
         self.free.push(slot);
         self.len -= 1;
-        entry.map(|(_, v)| v)
+        let (_, value) = entry?;
+        self.forget_value(&value);
+        Some(value)
     }
 
     /// Removes the entry whose value is the same object as `tag`.
@@ -166,10 +195,43 @@ impl SharedCompound {
     }
 
     pub fn key_for_ptr(&self, tag: &SharedTag) -> Option<String> {
+        let &slot = self.by_value.get(&(Arc::as_ptr(tag) as usize))?;
+        if slot != usize::MAX {
+            return self.entries[slot].as_ref().map(|(name, _)| name.clone());
+        }
         self.entries.iter().find_map(|entry| match entry {
-            Some((key, value)) if Rc::ptr_eq(value, tag) => Some(key.clone()),
+            Some((key, value)) if Arc::ptr_eq(value, tag) => Some(key.clone()),
             _ => None,
         })
+    }
+
+    fn index_value(&mut self, value: &SharedTag, slot: usize) {
+        self.by_value
+            .entry(Arc::as_ptr(value) as usize)
+            .and_modify(|s| *s = usize::MAX)
+            .or_insert(slot);
+    }
+
+    fn forget_value(&mut self, value: &SharedTag) {
+        let ptr = Arc::as_ptr(value) as usize;
+        if self.by_value.remove(&ptr) == Some(usize::MAX) {
+            let mut slots = self.entries.iter().enumerate().filter_map(|(i, entry)| {
+                entry
+                    .as_ref()
+                    .filter(|(_, tag)| Arc::ptr_eq(tag, value))
+                    .map(|_| i)
+            });
+            if let Some(first) = slots.next() {
+                self.by_value.insert(
+                    ptr,
+                    if slots.next().is_some() {
+                        usize::MAX
+                    } else {
+                        first
+                    },
+                );
+            }
+        }
     }
 
     pub fn rename(&mut self, old_key: &str, new_key: impl Into<String>) -> bool {
@@ -223,6 +285,7 @@ impl SharedCompound {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.index.clear();
+        self.by_value.clear();
         self.free.clear();
         self.len = 0;
     }
@@ -279,15 +342,15 @@ pub fn tag_type(tag: &SharedTag) -> TagType {
 }
 
 pub fn ptr_eq(a: &SharedTag, b: &SharedTag) -> bool {
-    Rc::ptr_eq(a, b)
+    Arc::ptr_eq(a, b)
 }
 
 pub fn new_compound_shared() -> SharedTag {
-    Rc::new(RefCell::new(TagValue::Compound(SharedCompound::new())))
+    Arc::new(SharedCell::new(TagValue::Compound(SharedCompound::new())))
 }
 
 pub fn new_list_shared(value_type: TagType) -> SharedTag {
-    Rc::new(RefCell::new(TagValue::List(SharedList::new(value_type))))
+    Arc::new(SharedCell::new(TagValue::List(SharedList::new(value_type))))
 }
 
 /// `TagDataNode.DefaultTag(TagType)`.
@@ -308,7 +371,7 @@ pub fn default_tag_shared(tag_type: TagType) -> SharedTag {
         TagType::LongArray => TagValue::LongArray(Vec::new()),
         TagType::ShortArray => TagValue::ShortArray(Vec::new()),
     };
-    Rc::new(RefCell::new(value))
+    Arc::new(SharedCell::new(value))
 }
 
 /// Deep-copies an owned `Tag` into the shared representation.
@@ -333,15 +396,17 @@ pub fn tag_to_shared(tag: &Tag) -> SharedTag {
             }
             TagValue::List(shared)
         }
-        Tag::Compound(compound) => {
-            let mut shared = SharedCompound::new();
-            for (key, value) in compound.iter() {
-                shared.add(key, tag_to_shared(value));
-            }
-            TagValue::Compound(shared)
-        }
+        Tag::Compound(compound) => TagValue::Compound(compound_to_shared(compound)),
     };
-    Rc::new(RefCell::new(value))
+    Arc::new(SharedCell::new(value))
+}
+
+fn compound_to_shared(compound: &TagCompound) -> SharedCompound {
+    let mut shared = SharedCompound::new();
+    for (key, value) in compound.iter() {
+        shared.add(key, tag_to_shared(value));
+    }
+    shared
 }
 
 /// Deep-copies shared values back into the owned format used for I/O.
@@ -384,7 +449,9 @@ pub fn tree_to_shared(tree: &NbtTree) -> Option<SharedTree> {
     let root = tree.root.as_ref()?;
     Some(SharedTree {
         name: tree.name.clone(),
-        root: tag_to_shared(&Tag::Compound(root.clone())),
+        root: Arc::new(SharedCell::new(TagValue::Compound(compound_to_shared(
+            root,
+        )))),
     })
 }
 

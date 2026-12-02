@@ -10,16 +10,15 @@ mod chunk_finder;
 mod dialogs;
 mod hex_editor;
 mod icons;
+mod jobs;
 mod replace_view;
 mod settings;
 
-use std::cell::RefCell;
+use nbt_model::shared::SharedCell;
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::Arc;
 
-use eframe::egui::{
-    self, emath::GuiRounding, Align, Color32, FontId, Key, Pos2, Rect, Sense, Vec2,
-};
+use eframe::egui::{self, emath::GuiRounding, Color32, FontId, Key, Pos2, Rect, Sense, Vec2};
 use nbt_model::format::numfmt::{parse_f32_checked, parse_f64_checked, FloatParseError};
 use nbt_model::search;
 use nbt_model::shared::{deserialize_tag_from_bytes, serialize_tag_to_bytes, tag_type, TagValue};
@@ -148,8 +147,117 @@ struct SearchSession {
     index: usize,
 }
 
+impl SearchSession {
+    fn next(&mut self, store: &mut NodeStore) -> Option<NodeId> {
+        let path = self.results.get(self.index)?;
+        self.index += 1;
+        resolve_relative_path(store, self.root, path)
+    }
+}
+
+fn icon_for_node(store: &NodeStore, id: NodeId) -> &'static str {
+    match store.kind(id) {
+        NodeKind::Directory { .. } => "folder-open",
+        NodeKind::NbtFile { .. } => "wooden-box",
+        NodeKind::RegionFile { .. } | NodeKind::CubicRegion { .. } => "block",
+        NodeKind::RegionChunk { .. } => "box",
+        NodeKind::Tag { tag } => match tag_type(tag) {
+            TagType::Byte => "document-attribute-b",
+            TagType::Short => "document-attribute-s",
+            TagType::Int => "document-attribute-i",
+            TagType::Long => "document-attribute-l",
+            TagType::Float => "document-attribute-f",
+            TagType::Double => "document-attribute-d",
+            TagType::ByteArray => "edit-code",
+            TagType::IntArray => "edit-code-i",
+            TagType::ShortArray => "edit-code-s",
+            TagType::LongArray => "edit-code-l",
+            TagType::String => "edit-small-caps",
+            TagType::List => "edit-list",
+            TagType::Compound => "box",
+            TagType::End => "question-white",
+        },
+    }
+}
+
+struct VisibleRow {
+    node: NodeId,
+    depth: usize,
+    display: String,
+    icon: &'static str,
+    expanded: bool,
+    has_children: bool,
+}
+
+impl VisibleRow {
+    fn new(store: &NodeStore, node: NodeId, depth: usize) -> Self {
+        Self {
+            node,
+            depth,
+            display: store.node_display(node),
+            icon: icon_for_node(store, node),
+            expanded: store.is_expanded(node),
+            has_children: store.has_unexpanded_children(node) || !store.children(node).is_empty(),
+        }
+    }
+}
+
+fn visible_rows(store: &NodeStore) -> Vec<VisibleRow> {
+    let mut rows = Vec::new();
+    let mut stack: Vec<_> = store
+        .roots()
+        .iter()
+        .rev()
+        .map(|&id| VisibleRow::new(store, id, 0))
+        .collect();
+    while let Some(row) = stack.pop() {
+        let id = row.node;
+        let depth = row.depth + 1;
+        let expanded = row.expanded;
+        rows.push(row);
+        if !expanded {
+            continue;
+        }
+        let children = store
+            .children(id)
+            .iter()
+            .map(|&child| VisibleRow::new(store, child, depth));
+        if store.is_ordered_container(id) {
+            stack.extend(children.rev());
+        } else {
+            let mut children: Vec<_> = children
+                .map(|row| {
+                    let order = match store.tag_type_of(row.node) {
+                        Some(TagType::Compound) => 0,
+                        Some(TagType::List) => 1,
+                        Some(
+                            TagType::ByteArray
+                            | TagType::IntArray
+                            | TagType::LongArray
+                            | TagType::ShortArray,
+                        ) => 3,
+                        Some(_) => 2,
+                        None => {
+                            u8::from(!matches!(store.kind(row.node), NodeKind::Directory { .. }))
+                        }
+                    };
+                    (order, row)
+                })
+                .collect();
+            children.sort_by(|(a, left), (b, right)| {
+                a.cmp(b)
+                    .then_with(|| natural_compare(&left.display, &right.display))
+            });
+            stack.extend(children.into_iter().rev().map(|(_, row)| row));
+        }
+    }
+    rows
+}
+
 struct App {
     store: NodeStore,
+    jobs: jobs::Jobs,
+    visible_revision: u64,
     icons: icons::Icons,
     settings: settings::Settings,
     /// Interface scale currently applied to the egui context.
@@ -158,7 +266,7 @@ struct App {
     selected: Vec<NodeId>,
     primary: Option<NodeId>,
     anchor: Option<NodeId>,
-    visible: Vec<(NodeId, usize)>,
+    visible: Vec<VisibleRow>,
     scroll_to: Option<NodeId>,
 
     dialog: Option<Dialog>,
@@ -173,6 +281,7 @@ struct App {
 
     replace_window: Option<ReplaceWindow>,
     close_requested: bool,
+    exit_after_job: bool,
 }
 
 impl App {
@@ -180,6 +289,8 @@ impl App {
         let ui_scale = settings.ui_scale;
         App {
             store: NodeStore::new(),
+            jobs: jobs::Jobs::default(),
+            visible_revision: 0,
             icons,
             settings,
             ui_scale,
@@ -197,6 +308,7 @@ impl App {
             clipboard: arboard::Clipboard::new().ok(),
             replace_window: None,
             close_requested: false,
+            exit_after_job: false,
         }
     }
 
@@ -205,7 +317,20 @@ impl App {
     // ------------------------------------------------------------------
 
     fn open_paths(&mut self, paths: Vec<String>) {
-        let fail_count = self.store.open_paths(&paths);
+        self.schedule(
+            "Opening files...",
+            move |store| {
+                let failures = store.open_paths(&paths);
+                (paths, failures)
+            },
+            |app, (paths, failures)| app.finish_open(paths, failures),
+        );
+    }
+
+    fn finish_open(&mut self, paths: Vec<String>, fail_count: usize) {
+        self.search_session = None;
+        self.replace_window = None;
+        self.dialog = None;
         for path in &paths {
             let path_ref = Path::new(path);
             if path_ref.is_dir() {
@@ -221,11 +346,6 @@ impl App {
 
         if fail_count > 0 {
             self.show_message("", "One or more selected files failed to open.");
-        }
-        if let Some(&first) = self.store.roots().first() {
-            if let Err(error) = self.store.expand(first) {
-                self.show_message("", &error);
-            }
         }
     }
 
@@ -249,9 +369,11 @@ impl App {
     }
 
     fn save_all(&mut self) {
-        if let Err(error) = self.store.save_all_roots() {
-            self.show_message("", &error);
-        }
+        self.schedule("Saving...", NodeStore::save_all_roots, |app, result| {
+            if let Err(error) = result {
+                app.show_message("", &error);
+            }
+        });
     }
 
     fn confirm(&mut self, suffix: &str, pending: Pending) {
@@ -300,23 +422,20 @@ impl App {
             Pending::OpenPaths(paths) => self.open_paths(paths),
             Pending::OpenMinecraft => self.open_minecraft_directory(),
             Pending::Refresh(node) => {
-                if self.store.refresh(node) {
-                    self.expand_to_edge(node);
-                }
+                self.schedule(
+                    "Refreshing...",
+                    move |store| {
+                        if store.is_alive(node) {
+                            store.refresh(node);
+                        }
+                    },
+                    |_, _| (),
+                );
             }
             Pending::Exit => {
                 self.settings.save();
                 self.close_requested = true;
             }
-        }
-    }
-
-    fn expand_to_edge(&mut self, node: NodeId) {
-        if !self.store.is_expanded(node) {
-            return;
-        }
-        for child in self.store.children(node).to_vec() {
-            self.expand_to_edge(child);
         }
     }
 
@@ -675,62 +794,51 @@ impl App {
         }));
     }
 
-    fn start_search(&mut self, root: NodeId, name: String, value: String) {
-        let mut results: Vec<Vec<String>> = Vec::new();
-        {
-            let mut test = |store: &mut NodeStore, node: NodeId| {
-                search::matches_name_value(store, node, Some(&name), Some(&value))
-            };
-            let mut discover = |store: &mut NodeStore, node: NodeId| {
-                let path = relative_path_names(store, root, node);
-                if !results.contains(&path) {
-                    results.push(path);
-                }
-            };
-            let mut collapse = |_store: &mut NodeStore, _node: NodeId| {};
-            search::walk(
-                &mut self.store,
-                root,
-                false,
-                &mut test,
-                &mut discover,
-                &mut collapse,
-            );
-        }
-        if results.is_empty() {
-            self.search_session = None;
-            self.show_message("", "End of results");
-            return;
-        }
-        self.search_session = Some(SearchSession {
-            root,
-            results,
-            index: 0,
-        });
-        self.show_search_result();
+    fn start_search(&mut self, root: NodeId, name: Option<String>, value: Option<String>) {
+        self.search_session = None;
+        self.schedule(
+            "Searching...",
+            move |store| {
+                let mut session = SearchSession {
+                    root,
+                    results: collect_matches(store, root, |store, node| {
+                        search::matches_name_value(store, node, name.as_deref(), value.as_deref())
+                    }),
+                    index: 0,
+                };
+                let node = session.next(store);
+                (session, node)
+            },
+            |app, (session, node)| app.finish_search(session, node),
+        );
     }
 
-    fn show_search_result(&mut self) {
-        let Some(session) = self.search_session.as_mut() else {
-            return;
-        };
-        if session.index >= session.results.len() {
-            self.search_session = None;
+    fn finish_search(&mut self, session: SearchSession, node: Option<NodeId>) {
+        if session.results.is_empty() {
             self.show_message("", "End of results");
-            return;
+        } else {
+            self.search_session = Some(session);
         }
-        let root = session.root;
-        let path = session.results[session.index].clone();
-        session.index += 1;
-        if let Some(node) = resolve_relative_path(&mut self.store, root, &path) {
+        if let Some(node) = node {
             self.select_single(node);
             self.scroll_to = Some(node);
         }
     }
 
     fn find_next(&mut self) {
-        if self.search_session.is_some() {
-            self.show_search_result();
+        if let Some(mut session) = self.search_session.take() {
+            if session.index >= session.results.len() {
+                self.show_message("", "End of results");
+                return;
+            }
+            self.schedule(
+                "Finding next result...",
+                move |store| {
+                    let node = session.next(store);
+                    (session, node)
+                },
+                |app, (session, node)| app.finish_search(session, node),
+            );
         } else {
             self.begin_find();
         }
@@ -785,146 +893,83 @@ impl App {
     // Tree drawing
     // ------------------------------------------------------------------
 
-    fn sorted_children(&self, id: NodeId) -> Vec<NodeId> {
-        let mut children = self.store.children(id).to_vec();
-        // TAG_LIST children keep their insertion (index) order.
-        if self.store.is_ordered_container(id) {
-            return children;
-        }
-        children.sort_by(|&left, &right| self.compare_nodes(left, right));
-        children
-    }
-
-    fn compare_nodes(&self, left: NodeId, right: NodeId) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        let left_is_tag = self.store.is_tag_node(left);
-        let right_is_tag = self.store.is_tag_node(right);
-        if !left_is_tag || !right_is_tag {
-            let order_left = if matches!(self.store.kind(left), NodeKind::Directory { .. }) {
-                0
-            } else {
-                1
-            };
-            let order_right = if matches!(self.store.kind(right), NodeKind::Directory { .. }) {
-                0
-            } else {
-                1
-            };
-            return order_left.cmp(&order_right).then_with(|| {
-                natural_compare(
-                    &self.store.node_display(left),
-                    &self.store.node_display(right),
-                )
-            });
-        }
-
-        fn order_for_tag(tag: TagType) -> u8 {
-            match tag {
-                TagType::Compound => 0,
-                TagType::List => 1,
-                TagType::Byte
-                | TagType::Short
-                | TagType::Int
-                | TagType::Long
-                | TagType::Float
-                | TagType::Double
-                | TagType::String => 2,
-                _ => 3,
-            }
-        }
-
-        let left_order = self.store.tag_type_of(left).map(order_for_tag).unwrap_or(3);
-        let right_order = self
-            .store
-            .tag_type_of(right)
-            .map(order_for_tag)
-            .unwrap_or(3);
-        match left_order.cmp(&right_order) {
-            Ordering::Equal => natural_compare(
-                &self.store.node_display(left),
-                &self.store.node_display(right),
-            ),
-            other => other,
-        }
-    }
-
-    fn collect_visible(&self, id: NodeId, depth: usize, out: &mut Vec<(NodeId, usize)>) {
-        out.push((id, depth));
-        if self.store.is_expanded(id) {
-            for child in self.sorted_children(id) {
-                self.collect_visible(child, depth + 1, out);
-            }
-        }
-    }
-
-    fn icon_for_node(&self, id: NodeId) -> &'static str {
-        match self.store.kind(id) {
-            NodeKind::Directory { .. } => "folder-open",
-            NodeKind::NbtFile { .. } => "wooden-box",
-            NodeKind::RegionFile { .. } | NodeKind::CubicRegion { .. } => "block",
-            NodeKind::RegionChunk { .. } => "box",
-            NodeKind::Tag { tag } => match tag_type(tag) {
-                TagType::Byte => "document-attribute-b",
-                TagType::Short => "document-attribute-s",
-                TagType::Int => "document-attribute-i",
-                TagType::Long => "document-attribute-l",
-                TagType::Float => "document-attribute-f",
-                TagType::Double => "document-attribute-d",
-                TagType::ByteArray => "edit-code",
-                TagType::IntArray => "edit-code-i",
-                TagType::ShortArray => "edit-code-s",
-                TagType::LongArray => "edit-code-l",
-                TagType::String => "edit-small-caps",
-                TagType::List => "edit-list",
-                TagType::Compound => "box",
-                TagType::End => "question-white",
-            },
-        }
-    }
-
     fn toggle_expand(&mut self, node: NodeId) {
-        if self.store.is_expanded(node) {
-            if !self.store.is_modified(node) {
-                self.store.collapse(node);
-            }
-        } else if let Err(error) = self.store.expand(node) {
-            self.show_message("", &error);
-        }
+        self.schedule(
+            "Updating tree...",
+            move |store| {
+                if !store.is_alive(node) {
+                    return Ok(());
+                }
+                if store.is_expanded(node) {
+                    store.collapse(node);
+                    Ok(())
+                } else {
+                    store.expand(node)
+                }
+            },
+            |app, result| {
+                if let Err(error) = result {
+                    app.show_message("", &error);
+                }
+            },
+        );
     }
 
-    fn expand_tree(&mut self, node: NodeId) {
-        if self.store.expand(node).is_err() {
-            return;
-        }
-        for child in self.store.children(node).to_vec() {
-            self.expand_tree(child);
-        }
+    fn expand_descendants(&mut self, node: NodeId, recursive: bool) {
+        self.schedule(
+            "Expanding tree...",
+            move |store| {
+                let mut stack = vec![node];
+                while let Some(id) = stack.pop() {
+                    if store.is_alive(id) && store.expand(id).is_ok() && (recursive || id == node) {
+                        stack.extend(store.children(id).iter().rev().copied());
+                    }
+                }
+            },
+            |_, _| (),
+        );
     }
 
-    fn draw_tree(&mut self, root: &mut egui::Ui) {
+    fn prune_selection(&mut self) {
+        if self
+            .replace_window
+            .as_ref()
+            .and_then(|w| w.search_root)
+            .is_some_and(|id| !self.store.is_alive(id))
+        {
+            self.replace_window = None;
+        }
         self.selected.retain(|&node| self.store.is_alive(node));
         if let Some(primary) = self.primary {
             if !self.store.is_alive(primary) {
                 self.primary = self.selected.first().copied();
             }
         }
+    }
 
-        let mut visible = Vec::new();
-        for root in self.store.roots().to_vec() {
-            self.collect_visible(root, 0, &mut visible);
-        }
-        self.visible = visible;
-
+    fn draw_tree(&mut self, root: &mut egui::Ui, busy: Option<&str>) {
         egui::CentralPanel::default().show(root, |ui| {
-            let row_count = self.visible.len();
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show_rows(ui, ROW_HEIGHT, row_count, |ui, range| {
-                    for index in range {
-                        let (node, depth) = self.visible[index];
-                        self.draw_row(ui, index, node, depth);
-                    }
+            if let Some(label) = busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(label);
                 });
+            }
+            let row_count = self.visible.len();
+            let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+            if let Some(target) = self.scroll_to.take() {
+                if let Some(index) = self.visible.iter().position(|row| row.node == target) {
+                    let stride = ROW_HEIGHT + ui.spacing().item_spacing.y;
+                    scroll = scroll.vertical_scroll_offset(
+                        (index as f32 * stride - (ui.available_height() - stride) / 2.0).max(0.0),
+                    );
+                }
+            }
+            scroll.show_rows(ui, ROW_HEIGHT, row_count, |ui, range| {
+                for index in range {
+                    self.draw_row(ui, index, busy.is_none());
+                }
+            });
         });
     }
 
@@ -968,13 +1013,11 @@ impl App {
         }
     }
 
-    fn draw_row(&mut self, ui: &mut egui::Ui, index: usize, node: NodeId, depth: usize) {
+    fn draw_row(&mut self, ui: &mut egui::Ui, index: usize, interactive: bool) {
+        let row = &self.visible[index];
+        let (node, depth) = (row.node, row.depth);
         let width = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
-        if self.scroll_to == Some(node) {
-            ui.scroll_to_rect(rect, Some(Align::Center));
-            self.scroll_to = None;
-        }
 
         let selected = self.selected.contains(&node);
         let text_color = if selected {
@@ -982,9 +1025,8 @@ impl App {
         } else {
             ui.visuals().text_color()
         };
-        let has_children =
-            self.store.has_unexpanded_children(node) || !self.store.children(node).is_empty();
-        let expanded = self.store.is_expanded(node);
+        let has_children = row.has_children;
+        let expanded = row.expanded;
 
         // One geometry for both painting and hit-testing, so the box the user
         // sees is exactly the box that responds to clicks.
@@ -1024,7 +1066,7 @@ impl App {
 
             let mut x = gutter_left + TREE_INDENT;
 
-            if let Some(texture) = self.icons.get(self.icon_for_node(node)) {
+            if let Some(texture) = self.icons.get(row.icon) {
                 let icon_rect =
                     Rect::from_min_size(Pos2::new(x, rect.center().y - 8.0), Vec2::new(16.0, 16.0));
                 painter.image(
@@ -1039,12 +1081,15 @@ impl App {
             painter.text(
                 Pos2::new(x, rect.center().y),
                 egui::Align2::LEFT_CENTER,
-                self.store.node_display(node),
+                &row.display,
                 FontId::proportional(13.0),
                 text_color,
             );
         }
 
+        if !interactive {
+            return;
+        }
         if response.clicked() {
             let modifiers = ui.input(|input| input.modifiers);
             if expander_clicked && has_children {
@@ -1063,13 +1108,14 @@ impl App {
                 self.anchor = Some(node);
             } else if modifiers.shift {
                 if let Some(anchor) = self.anchor {
-                    if let Some(from) = self.visible.iter().position(|&(id, _)| id == anchor) {
+                    if let Some(from) = self.visible.iter().position(|row| row.node == anchor) {
                         let (start, end) = if from <= index {
                             (from, index)
                         } else {
                             (index, from)
                         };
-                        for &(id, _) in &self.visible[start..=end] {
+                        for row in &self.visible[start..=end] {
+                            let id = row.node;
                             if !self.selected.contains(&id) {
                                 self.selected.push(id);
                             }
@@ -1153,19 +1199,9 @@ impl App {
         }
 
         match row_command {
-            Some(RowCommand::Collapse) => {
-                if !self.store.is_modified(node) {
-                    self.store.collapse(node);
-                }
-            }
-            Some(RowCommand::Expand) => self.toggle_expand(node),
-            Some(RowCommand::ExpandChildren) => {
-                let _ = self.store.expand(node);
-                for child in self.store.children(node).to_vec() {
-                    let _ = self.store.expand(child);
-                }
-            }
-            Some(RowCommand::ExpandTree) => self.expand_tree(node),
+            Some(RowCommand::Collapse | RowCommand::Expand) => self.toggle_expand(node),
+            Some(RowCommand::ExpandChildren) => self.expand_descendants(node, false),
+            Some(RowCommand::ExpandTree) => self.expand_descendants(node, true),
             Some(RowCommand::MoveUp) => self.pending.push(Action::MoveUp),
             Some(RowCommand::MoveDown) => self.pending.push(Action::MoveDown),
             Some(RowCommand::OpenExplorer) => self.pending.push(Action::OpenInExplorer),
@@ -1331,35 +1367,43 @@ enum ReplaceFindResult {
     None,
 }
 
-fn node_or_root(store: &NodeStore) -> NodeId {
-    store.roots().first().copied().unwrap_or(0)
+fn collect_matches(
+    store: &mut NodeStore,
+    root: NodeId,
+    mut test: impl FnMut(&mut NodeStore, NodeId) -> bool,
+) -> Vec<Vec<String>> {
+    let mut results = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    search::walk(
+        store,
+        root,
+        false,
+        &mut test,
+        &mut |store, id| {
+            let path = relative_path_names(store, root, id);
+            if seen.insert(path.clone()) {
+                results.push(path);
+            }
+        },
+        &mut |_, _| {},
+    );
+    results
 }
 
 fn ensure_rule_matches(store: &mut NodeStore, window: &mut ReplaceWindow) {
     if window.matches.is_some() {
         return;
     }
-    let Some(root) = window.search_root else {
-        window.matches = Some(Vec::new());
-        return;
-    };
-    let rule = window.rules.clone();
-    let mut results: Vec<Vec<String>> = Vec::new();
-    {
-        let mut test = |store: &mut NodeStore, node: NodeId| {
-            let mut matched = Vec::new();
-            search::matches_rule(store, node, &rule, &mut matched)
-        };
-        let mut discover = |store: &mut NodeStore, node: NodeId| {
-            let path = relative_path_names(store, root, node);
-            if !results.contains(&path) {
-                results.push(path);
-            }
-        };
-        let mut collapse = |_store: &mut NodeStore, _node: NodeId| {};
-        search::walk(store, root, false, &mut test, &mut discover, &mut collapse);
-    }
-    window.matches = Some(results);
+    window.matches = Some(
+        window
+            .search_root
+            .map(|root| {
+                collect_matches(store, root, |store, node| {
+                    search::matches_rule(store, node, &window.rules, &mut Vec::new())
+                })
+            })
+            .unwrap_or_default(),
+    );
     window.match_index = 0;
     window.current = None;
 }
@@ -1385,6 +1429,9 @@ fn replace_find_next_impl(store: &mut NodeStore, window: &mut ReplaceWindow) -> 
 }
 
 fn replace_at(store: &mut NodeStore, window: &ReplaceWindow, node: NodeId) -> bool {
+    if store.expand(node).is_err() {
+        return false;
+    }
     let mut matched = Vec::new();
     if !search::matches_rule(store, node, &window.rules, &mut matched) {
         return false;
@@ -1407,7 +1454,7 @@ fn replace_at(store: &mut NodeStore, window: &ReplaceWindow, node: NodeId) -> bo
     for replacement in &window.replacements {
         store.add_named_tag_copy(node, &replacement.name, &replacement.tag);
     }
-    store.sync_tag(node);
+    // Model add/delete operations already maintain the expanded child list.
     true
 }
 
@@ -1426,13 +1473,21 @@ fn relative_path_names(store: &NodeStore, root: NodeId, node: NodeId) -> Vec<Str
 }
 
 fn resolve_relative_path(store: &mut NodeStore, root: NodeId, names: &[String]) -> Option<NodeId> {
+    if !store.is_alive(root) {
+        return None;
+    }
     let mut current = root;
     for name in names {
-        let _ = store.expand(current);
-        let children = store.children(current).to_vec();
-        current = children
-            .into_iter()
-            .find(|&child| store.node_path_name(child) == *name)?;
+        store.expand(current).ok()?;
+        current = if store.is_ordered_container(current) {
+            *store.children(current).get(name.parse::<usize>().ok()?)?
+        } else {
+            store
+                .children(current)
+                .iter()
+                .copied()
+                .find(|&child| store.node_path_name(child) == *name)?
+        };
     }
     Some(current)
 }
@@ -1447,60 +1502,64 @@ impl App {
             return;
         };
         let action = window.show(ctx, &self.store);
-        let mut keep = true;
+        self.handle_replace(window, action);
+    }
+
+    fn handle_replace(&mut self, mut window: ReplaceWindow, action: ReplaceAction) {
         match action {
-            ReplaceAction::None => {}
-            ReplaceAction::Cancel => keep = false,
-            ReplaceAction::FindNext => self.replace_find_next(&mut window),
-            ReplaceAction::Replace => {
-                if let Some(path) = window.current.clone() {
-                    let root = window
-                        .search_root
-                        .unwrap_or_else(|| node_or_root(&self.store));
-                    if let Some(node) = resolve_relative_path(&mut self.store, root, &path) {
-                        if replace_at(&mut self.store, &window, node) {
-                            let _ = self.store.expand(node);
+            ReplaceAction::None => self.replace_window = Some(window),
+            ReplaceAction::Cancel => {}
+            action => self.schedule(
+                "Finding and replacing...",
+                move |store| {
+                    let mut found = None;
+                    let mut end = false;
+                    match action {
+                        ReplaceAction::FindNext => match replace_find_next_impl(store, &mut window)
+                        {
+                            ReplaceFindResult::Found(node) => {
+                                let _ = store.expand(node);
+                                found = Some(node);
+                            }
+                            ReplaceFindResult::End => end = true,
+                            ReplaceFindResult::None => {}
+                        },
+                        ReplaceAction::Replace => {
+                            if let (Some(root), Some(path)) = (window.search_root, &window.current)
+                            {
+                                if let Some(node) = resolve_relative_path(store, root, path) {
+                                    replace_at(store, &window, node);
+                                }
+                            }
                         }
+                        ReplaceAction::ReplaceAll => {
+                            ensure_rule_matches(store, &mut window);
+                            if let Some(root) = window.search_root {
+                                for path in window.matches.take().unwrap_or_default() {
+                                    if let Some(node) = resolve_relative_path(store, root, &path) {
+                                        replace_at(store, &window, node);
+                                    }
+                                }
+                            }
+                            window.reset_search();
+                            end = true;
+                        }
+                        _ => unreachable!(),
                     }
-                }
-            }
-            ReplaceAction::ReplaceAll => self.replace_all(&mut window),
+                    (window, found, end)
+                },
+                |app, (window, found, end)| {
+                    app.replace_window = Some(window);
+                    if let Some(node) = found {
+                        app.select_single(node);
+                        app.scroll_to = Some(node);
+                    }
+                    if end {
+                        app.show_message("", "End of Results");
+                    }
+                },
+            ),
         }
-        if keep {
-            self.replace_window = Some(window);
-        }
-    }
-
-    fn replace_find_next(&mut self, window: &mut ReplaceWindow) {
-        match replace_find_next_impl(&mut self.store, window) {
-            ReplaceFindResult::Found(node) => {
-                self.select_single(node);
-                let _ = self.store.expand(node);
-                self.scroll_to = Some(node);
-            }
-            ReplaceFindResult::End => {
-                // SearchWorker keeps its terminated state in the original, so
-                // repeated Find Next clicks keep reporting the end until the
-                // search root changes or the window is closed.
-                self.show_message("", "End of Results");
-            }
-            ReplaceFindResult::None => {}
-        }
-    }
-
-    fn replace_all(&mut self, window: &mut ReplaceWindow) {
-        ensure_rule_matches(&mut self.store, window);
-        let matches = window.matches.clone().unwrap_or_default();
-        let Some(root) = window.search_root else {
-            return;
-        };
-        for path in matches {
-            if let Some(node) = resolve_relative_path(&mut self.store, root, &path) {
-                replace_at(&mut self.store, window, node);
-            }
-        }
-        window.reset_search();
-        self.show_message("", "End of Results");
     }
 
     fn draw_dialogs(&mut self, ctx: &egui::Context) {
@@ -1552,8 +1611,8 @@ impl App {
                     let outcome = state.show(ctx);
                     if outcome == Outcome::Ok {
                         let root = state.root;
-                        let name = state.name.clone();
-                        let value = state.value.clone();
+                        let name = state.check_name.then(|| state.name.clone());
+                        let value = state.check_value.then(|| state.value.clone());
                         keep_open = false;
                         self.start_search(root, name, value);
                     } else if outcome == Outcome::Cancel {
@@ -1574,15 +1633,24 @@ impl App {
                     chunk_finder::ChunkFinderOutcome::None => {}
                     chunk_finder::ChunkFinderOutcome::Cancel => keep_open = false,
                     chunk_finder::ChunkFinderOutcome::Find => {
-                        let result = state.find(&mut self.store);
+                        let finder = state.clone();
                         keep_open = false;
-                        if let Some(node) = result {
-                            self.select_single(node);
-                            let _ = self.store.expand(node);
-                            self.scroll_to = Some(node);
-                        } else {
-                            self.show_message("", "Chunk not found.");
-                        }
+                        self.schedule(
+                            "Finding chunk...",
+                            move |store| {
+                                let node = finder.find(store)?;
+                                let _ = store.expand(node);
+                                Some(node)
+                            },
+                            |app, result| {
+                                if let Some(node) = result {
+                                    app.select_single(node);
+                                    app.scroll_to = Some(node);
+                                } else {
+                                    app.show_message("", "Chunk not found.");
+                                }
+                            },
+                        );
                     }
                 },
                 Dialog::About => {
@@ -1679,7 +1747,7 @@ pub(crate) fn create_tag_value(tag_type: TagType, size: usize) -> SharedTag {
         // through to a byte node (no toolbar button reaches this path).
         TagType::ShortArray | TagType::End => TagValue::Byte(0),
     };
-    Rc::new(RefCell::new(value))
+    Arc::new(SharedCell::new(value))
 }
 
 fn apply_edit_value(store: &mut NodeStore, state: &EditValueState) -> Result<(), String> {
@@ -1812,6 +1880,19 @@ fn toolbar_button(
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
+        if let Some(label) = self.poll_jobs(&ctx) {
+            if ctx.input(|input| input.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.exit_after_job = true;
+            }
+            self.draw_tree(root, Some(label));
+            return;
+        }
+        if self.exit_after_job {
+            self.exit_after_job = false;
+            self.handle(Action::Exit, &ctx);
+        }
+        self.prune_selection();
         self.handle_zoom_shortcuts(&ctx);
         self.handle_shortcuts(&ctx);
         self.handle_tree_keys(&ctx);
@@ -1832,9 +1913,9 @@ impl eframe::App for App {
             }
         }
 
-        self.draw_menu(root, &ctx);
-        self.draw_toolbar(root, &ctx);
-        self.draw_tree(root);
+        self.draw_menu(root);
+        self.draw_toolbar(root);
+        self.draw_tree(root, None);
         self.draw_replace_window(&ctx);
         self.draw_dialogs(&ctx);
 
@@ -1843,6 +1924,9 @@ impl eframe::App for App {
             self.handle(action, &ctx);
         }
 
+        if !self.jobs_idle() || self.visible_revision != self.store.revision() {
+            ctx.request_repaint();
+        }
         while let Some(message) = self.store.take_message() {
             self.show_message("", &message);
         }
@@ -1867,9 +1951,7 @@ impl App {
         if self.visible.is_empty() {
             return;
         }
-        let current = self
-            .primary
-            .and_then(|primary| self.visible.iter().position(|&(node, _)| node == primary));
+
         let mut action: Option<TreeKeyAction> = None;
         let mut typed: Option<char> = None;
         ctx.input(|input| {
@@ -1902,15 +1984,20 @@ impl App {
                 }
             }
         });
+        if typed.is_none() && action.is_none() {
+            return;
+        }
+        let current = self
+            .primary
+            .and_then(|id| self.visible.iter().position(|row| row.node == id));
         if let Some(character) = typed {
             let start = current.map(|index| index + 1).unwrap_or(0);
             let count = self.visible.len();
             for offset in 0..count {
                 let index = (start + offset) % count;
-                let node = self.visible[index].0;
-                if self
-                    .store
-                    .node_display(node)
+                let node = self.visible[index].node;
+                if self.visible[index]
+                    .display
                     .to_lowercase()
                     .starts_with(character.to_ascii_lowercase())
                 {
@@ -1929,7 +2016,7 @@ impl App {
                 let base = current.unwrap_or(0) as isize;
                 let target =
                     (base + offset as isize).clamp(0, self.visible.len() as isize - 1) as usize;
-                let node = self.visible[target].0;
+                let node = self.visible[target].node;
                 self.select_single(node);
                 self.scroll_to = Some(node);
             }
@@ -1937,7 +2024,7 @@ impl App {
                 let Some(node) = self.primary else { return };
                 if self.store.is_expanded(node) && !self.store.children(node).is_empty() {
                     if !self.store.is_modified(node) {
-                        self.store.collapse(node);
+                        self.toggle_expand(node);
                     }
                 } else if let Some(parent) = self.store.parent(node) {
                     self.select_single(parent);
@@ -1947,21 +2034,23 @@ impl App {
             TreeKeyAction::Right => {
                 let Some(node) = self.primary else { return };
                 if !self.store.is_expanded(node) {
-                    if let Err(error) = self.store.expand(node) {
-                        self.show_message("", &error);
-                    }
-                } else if let Some(child) = self.sorted_children(node).first().copied() {
+                    self.toggle_expand(node);
+                } else if let Some(child) = current
+                    .and_then(|i| self.visible.get(i + 1))
+                    .map(|row| row.node)
+                    .filter(|&child| self.store.parent(child) == Some(node))
+                {
                     self.select_single(child);
                     self.scroll_to = Some(child);
                 }
             }
             TreeKeyAction::Home => {
-                let node = self.visible[0].0;
+                let node = self.visible[0].node;
                 self.select_single(node);
                 self.scroll_to = Some(node);
             }
             TreeKeyAction::End => {
-                let node = self.visible[self.visible.len() - 1].0;
+                let node = self.visible[self.visible.len() - 1].node;
                 self.select_single(node);
                 self.scroll_to = Some(node);
             }
@@ -2049,7 +2138,7 @@ impl App {
             }
         });
         if let Some(action) = action {
-            self.handle(action, ctx);
+            self.pending.push(action);
         }
     }
 
@@ -2071,7 +2160,7 @@ impl App {
         }
     }
 
-    fn draw_menu(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
+    fn draw_menu(&mut self, root: &mut egui::Ui) {
         let mut action: Option<Action> = None;
         let flags = self.state_flags();
         let recent_files = self.settings.recent_files.clone();
@@ -2236,11 +2325,11 @@ impl App {
         });
 
         if let Some(action) = action {
-            self.handle(action, ctx);
+            self.pending.push(action);
         }
     }
 
-    fn draw_toolbar(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
+    fn draw_toolbar(&mut self, root: &mut egui::Ui) {
         let mut action: Option<Action> = None;
         let flags = self.state_flags();
         let find_next_button = flags.find || flags.find_next;
@@ -2341,7 +2430,7 @@ impl App {
         });
 
         if let Some(action) = action {
-            self.handle(action, ctx);
+            self.pending.push(action);
         }
     }
 }
@@ -2350,6 +2439,103 @@ impl App {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    fn finish_jobs(app: &mut App, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.poll_jobs(ctx).is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "background work timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn busy_tree_can_render_while_worker_exclusively_owns_document() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(icons::Icons::load(&ctx), settings::Settings::default());
+        let root = app.store.add_root(NodeKind::Tag {
+            tag: nbt_model::shared::new_compound_shared(),
+        });
+        app.store.expand(root).unwrap();
+        for index in (0..4096).rev() {
+            app.store
+                .create_tag(root, TagType::Int, Some(&format!("Tag{index}")))
+                .unwrap();
+        }
+        finish_jobs(&mut app, &ctx);
+        assert_eq!(app.visible[10].display, "Tag9: 0");
+        let old_rows = app.visible.as_ptr();
+        let ui_thread = std::thread::current().id();
+        let (release, wait) = std::sync::mpsc::channel();
+        let first = app.visible[1].node;
+        app.schedule(
+            "Renaming...",
+            move |store| {
+                assert_ne!(std::thread::current().id(), ui_thread);
+                wait.recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+                store.rename_tag(first, "Tag9999")
+            },
+            |_, renamed| assert!(renamed),
+        );
+        let busy = app.poll_jobs(&ctx);
+        assert_eq!(busy, Some("Renaming..."));
+        ctx.run_ui(egui::RawInput::default(), |ui| app.draw_tree(ui, busy))
+            .textures_delta
+            .clear();
+        assert_eq!(old_rows, app.visible.as_ptr());
+        release.send(()).unwrap();
+        finish_jobs(&mut app, &ctx);
+        assert_eq!(app.visible.last().unwrap().node, first);
+        let rows = app.visible.as_ptr();
+        for _ in 0..3 {
+            assert!(app.poll_jobs(&ctx).is_none());
+            ctx.run_ui(egui::RawInput::default(), |ui| app.draw_tree(ui, None))
+                .textures_delta
+                .clear();
+            assert_eq!(rows, app.visible.as_ptr());
+        }
+    }
+
+    #[test]
+    fn background_find_and_replace_see_unsaved_and_collapsed_tags() {
+        use nbt_model::format::{Tag, TagCompound};
+        let ctx = egui::Context::default();
+        let mut app = App::new(icons::Icons::load(&ctx), settings::Settings::default());
+        let mut entries = TagCompound::new();
+        for (key, value) in [("One", 1), ("Two", 2)] {
+            let mut child = TagCompound::new();
+            child.add("Count", Tag::Int(value));
+            entries.add(key, Tag::Compound(child));
+        }
+        let root = app.store.add_root(NodeKind::Tag {
+            tag: nbt_model::shared::tag_to_shared(&Tag::Compound(entries)),
+        });
+        let count =
+            resolve_relative_path(&mut app.store, root, &["One".into(), "Count".into()]).unwrap();
+        app.store.set_tag_value(count, TagValue::Int(2));
+        app.start_search(root, Some("Count".into()), Some("2".into()));
+        finish_jobs(&mut app, &ctx);
+        assert_eq!(app.primary, Some(count));
+        assert_eq!(app.search_session.as_ref().unwrap().results.len(), 2);
+        let mut window = ReplaceWindow::new(Some(root));
+        window.rules =
+            search::Rule::integral(TagType::Int, "Count", search::NumericOperator::Equals, 2);
+        window.replacements.push(replace_view::ReplacementTag {
+            name: "Count".into(),
+            tag: nbt_model::shared::tag_to_shared(&Tag::Int(3)),
+        });
+        app.handle_replace(window, ReplaceAction::ReplaceAll);
+        finish_jobs(&mut app, &ctx);
+        for key in ["One", "Two"] {
+            let node =
+                resolve_relative_path(&mut app.store, root, &[key.into(), "Count".into()]).unwrap();
+            assert_eq!(app.store.node_display(node), "Count: 3");
+        }
+        assert!(app.store.has_modifications());
+    }
 
     #[derive(Debug)]
     struct DroppedPath(&'static str);

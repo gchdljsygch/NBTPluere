@@ -1,16 +1,13 @@
 //! Compression helpers matching `Substrate.Core.NBTFile`.
 //!
 //! * Inputs may be gzip, zlib, deflate or raw.
-//! * Outputs are produced from an in-memory buffer and then the destination
-//!   file is created/truncated, like `NBTFile.NBTBuffer.Close()`.
-
 use crate::error::{NbtError, Result};
 use crate::io::NbtTree;
 use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use std::fs::File;
-use std::io::{Cursor, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 /// `Substrate.Core.CompressionType`
@@ -79,53 +76,79 @@ pub fn compress_bytes(compression: CompressionType, data: &[u8]) -> Result<Vec<u
     build(compression)
 }
 
-/// Loads an NBT tree from a file using the given compression.
-///
-/// `CompressionType::None` reads the file verbatim (matching Substrate's
-/// memory-stream path).
+/// Reads and decompresses the file incrementally, validating the compression trailer.
 pub fn load_tree_file(path: impl AsRef<Path>, compression: CompressionType) -> Result<NbtTree> {
-    let path = path.as_ref();
-    let bytes = std::fs::read(path).map_err(NbtError::Io)?;
+    let file = File::open(path)?;
     match compression {
-        CompressionType::None => {
-            // NbtTree.ReadFrom on a memory stream.
-            NbtTree::read_from(&mut Cursor::new(bytes))
-        }
-        _ => {
-            let data = decompress_bytes(compression, &bytes)?;
-            NbtTree::read_from(&mut Cursor::new(data))
-        }
+        CompressionType::None => NbtTree::read_from(&mut BufReader::new(file)),
+        CompressionType::GZip => read_compressed(GzDecoder::new(file)),
+        CompressionType::Zlib => read_compressed(ZlibDecoder::new(file)),
+        CompressionType::Deflate => read_compressed(DeflateDecoder::new(file)),
     }
 }
 
-/// Writes an NBT tree to a file, creating/truncating it like
-/// `NBTFile.GetDataOutputStream(...).Close()`.
+fn read_compressed(decoder: impl Read) -> Result<NbtTree> {
+    let mut reader = BufReader::new(decoder);
+    let tree = NbtTree::read_from(&mut reader)?;
+    // Read through the trailer even when the root ends on a buffer boundary.
+    std::io::copy(&mut reader, &mut std::io::sink())?;
+    Ok(tree)
+}
+
+/// Atomically saves the tree, keeping the previous file as `<name>.bak`.
 pub fn save_tree_file(
     path: impl AsRef<Path>,
     compression: CompressionType,
     tree: &NbtTree,
 ) -> Result<()> {
-    let raw = tree.to_bytes()?;
-    let data = compress_bytes(compression, &raw)?;
-    let mut file = File::create(path.as_ref()).map_err(NbtError::Io)?;
-    file.write_all(&data).map_err(NbtError::Io)?;
-    file.flush().map_err(NbtError::Io)?;
-    Ok(())
+    crate::atomic_save::replace(path.as_ref(), |file| {
+        let mut output = BufWriter::new(file);
+        let level = Compression::default();
+        match compression {
+            CompressionType::None => tree.write_to(&mut output)?,
+            CompressionType::GZip => {
+                let mut encoder = GzEncoder::new(&mut output, level);
+                tree.write_to(&mut encoder)?;
+                encoder.finish()?;
+            }
+            CompressionType::Zlib => {
+                let mut encoder = ZlibEncoder::new(&mut output, level);
+                tree.write_to(&mut encoder)?;
+                encoder.finish()?;
+            }
+            CompressionType::Deflate => {
+                let mut encoder = DeflateEncoder::new(&mut output, level);
+                tree.write_to(&mut encoder)?;
+                encoder.finish()?;
+            }
+        }
+        Ok(output.flush()?)
+    })
 }
 
-/// Tries gzip first, then uncompressed, mirroring
-/// `NbtFileDataNode.TryCreateFrom`.
+/// Inspect only the root type (and gzip header for compressed input).
+pub fn probe_tree_file(path: &Path) -> Result<CompressionType> {
+    use std::io::BufRead;
+    let mut input = BufReader::new(File::open(path)?);
+    let header = input.fill_buf()?;
+    let compound = crate::TagType::Compound as u8;
+    if header.starts_with(&[compound]) {
+        return Ok(CompressionType::None);
+    }
+    if header.starts_with(&[0x1f, 0x8b]) {
+        let mut root = [0];
+        GzDecoder::new(input).read_exact(&mut root)?;
+        if root == [compound] {
+            return Ok(CompressionType::GZip);
+        }
+    }
+    Err(NbtError::NoRoot)
+}
+
 pub fn load_tree_file_auto(path: impl AsRef<Path>) -> Result<(NbtTree, CompressionType)> {
     let path = path.as_ref();
-    match load_tree_file(path, CompressionType::GZip) {
-        Ok(tree) => Ok((tree, CompressionType::GZip)),
-        Err(_) => match load_tree_file(path, CompressionType::None) {
-            Ok(tree) => Ok((tree, CompressionType::None)),
-            Err(_) => Err(NbtError::Compression(
-                "Failed to read NBT file as gzip or uncompressed".to_string(),
-            )),
-        },
-    }
+    let compression = probe_tree_file(path)?;
+    Ok((load_tree_file(path, compression)?, compression))
 }
 
 #[cfg(test)]

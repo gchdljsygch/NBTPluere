@@ -5,10 +5,11 @@
 //! modified flags of the original `DataNode` class, and reproduce its display
 //! strings, capabilities and operations.
 
-use std::cell::RefCell;
+use crate::shared::SharedCell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use nbt_format::numfmt::{
     format_g_f32, format_g_f64, parse_f32, parse_f64, parse_i16, parse_i32, parse_i64, parse_u8,
@@ -117,12 +118,12 @@ pub enum NodeKind {
     /// `RegionFileDataNode`
     RegionFile {
         path: PathBuf,
-        region: Option<Rc<RefCell<RegionFile>>>,
+        region: Option<Arc<SharedCell<RegionFile>>>,
         delete_queue: Vec<RegionKey>,
     },
     /// `RegionChunkDataNode`
     RegionChunk {
-        region: Rc<RefCell<RegionFile>>,
+        region: Arc<SharedCell<RegionFile>>,
         x: i32,
         z: i32,
         tree: Option<SharedTree>,
@@ -130,7 +131,7 @@ pub enum NodeKind {
     /// `CubicRegionDataNode`
     CubicRegion {
         path: PathBuf,
-        region: Option<Rc<RefCell<RegionFile>>>,
+        region: Option<Arc<SharedCell<RegionFile>>>,
         delete_queue: Vec<RegionKey>,
     },
     /// `DirectoryDataNode`
@@ -147,7 +148,9 @@ pub struct ClipboardData {
 }
 
 pub struct NodeStore {
-    nodes: Vec<Option<Node>>,
+    revision: u64,
+    next_id: NodeId,
+    nodes: HashMap<NodeId, Node>,
     roots: Vec<NodeId>,
     virtual_root_display: String,
     pending_message: Option<String>,
@@ -164,7 +167,9 @@ impl Default for NodeStore {
 impl NodeStore {
     pub fn new() -> NodeStore {
         NodeStore {
-            nodes: Vec::new(),
+            revision: 0,
+            next_id: 0,
+            nodes: HashMap::new(),
             roots: Vec::new(),
             virtual_root_display: String::new(),
             pending_message: None,
@@ -176,25 +181,20 @@ impl NodeStore {
     // ------------------------------------------------------------------
 
     pub fn node(&self, id: NodeId) -> &Node {
-        self.nodes
-            .get(id)
-            .and_then(|node| node.as_ref())
-            .expect("invalid NodeId")
+        self.nodes.get(&id).expect("invalid NodeId")
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn node_mut(&mut self, id: NodeId) -> &mut Node {
-        self.nodes
-            .get_mut(id)
-            .and_then(|node| node.as_mut())
-            .expect("invalid NodeId")
+        self.revision = self.revision.wrapping_add(1);
+        self.nodes.get_mut(&id).expect("invalid NodeId")
     }
 
     pub fn is_alive(&self, id: NodeId) -> bool {
-        self.nodes
-            .get(id)
-            .and_then(|node| node.as_ref())
-            .map(|node| node.alive)
-            .unwrap_or(false)
+        self.nodes.get(&id).map(|node| node.alive).unwrap_or(false)
     }
 
     pub fn kind(&self, id: NodeId) -> &NodeKind {
@@ -230,16 +230,21 @@ impl NodeStore {
     }
 
     fn alloc(&mut self, kind: NodeKind, parent: Option<NodeId>) -> NodeId {
-        let id = self.nodes.len();
-        self.nodes.push(Some(Node {
-            parent,
-            children: Vec::new(),
-            kind,
-            expanded: false,
-            data_modified: false,
-            child_modified: false,
-            alive: true,
-        }));
+        self.revision = self.revision.wrapping_add(1);
+        let id = self.next_id;
+        self.next_id += 1;
+        self.nodes.insert(
+            id,
+            Node {
+                parent,
+                children: Vec::new(),
+                kind,
+                expanded: false,
+                data_modified: false,
+                child_modified: false,
+                alive: true,
+            },
+        );
         if let Some(parent) = parent {
             self.node_mut(parent).children.push(id);
         }
@@ -257,16 +262,11 @@ impl NodeStore {
     }
 
     fn kill(&mut self, id: NodeId) {
-        // Recursively detach and mark descendants dead.
-        let children = self.node(id).children.clone();
-        for child in children {
-            self.kill(child);
-        }
         self.detach(id);
-        if let Some(slot) = self.nodes.get_mut(id) {
-            if let Some(node) = slot.as_mut() {
-                node.alive = false;
-                node.children.clear();
+        let mut stack = vec![id];
+        while let Some(node) = stack.pop() {
+            if let Some(dead) = self.nodes.remove(&node) {
+                stack.extend(dead.children);
             }
         }
     }
@@ -294,8 +294,7 @@ impl NodeStore {
                     path: PathBuf::from(path),
                 })
             } else if Path::new(path).is_file() {
-                let created = registry::create_node_for_path(path)
-                    .or_else(|| registry::open_file_fallback(path));
+                let created = registry::open_document(path);
                 if created.is_none() {
                     fail_count += 1;
                 }
@@ -309,7 +308,9 @@ impl NodeStore {
             }
         }
         if let Some(&first) = self.roots.first() {
-            let _ = self.expand(first);
+            if let Err(error) = self.expand(first) {
+                self.push_message(error);
+            }
         }
         fail_count
     }
@@ -426,18 +427,13 @@ impl NodeStore {
     }
 
     fn find_node_for_tag(&self, tag: &SharedTag) -> Option<NodeId> {
-        // Children are the only place a tag can appear; linear search is fine
-        // and matches pointer identity.
-        for (id, slot) in self.nodes.iter().enumerate() {
-            if let Some(node) = slot {
-                if let NodeKind::Tag { tag: candidate } = &node.kind {
-                    if ptr_eq(candidate, tag) {
-                        return Some(id);
-                    }
-                }
-            }
-        }
-        None
+        self.nodes
+            .iter()
+            .filter_map(|(&id, node)| match &node.kind {
+                NodeKind::Tag { tag: candidate } if ptr_eq(candidate, tag) => Some(id),
+                _ => None,
+            })
+            .min()
     }
 
     // ------------------------------------------------------------------
@@ -523,8 +519,8 @@ impl NodeStore {
                 let abs_chunk = if key.is_valid() {
                     format!(
                         "        in world at ({}, {})",
-                        key.x * 32 + x,
-                        key.z * 32 + z
+                        i64::from(key.x) * 32 + i64::from(*x),
+                        i64::from(key.z) * 32 + i64::from(*z)
                     )
                 } else {
                     String::new()
@@ -549,19 +545,33 @@ impl NodeStore {
     }
 
     fn calculate_child_modified_state(&mut self, id: NodeId) {
-        let child_modified = self.node(id).children.iter().any(|&child| {
-            let child = self.node(child);
-            child.data_modified || child.child_modified
-        });
-        self.node_mut(id).child_modified = child_modified;
-        if let Some(parent) = self.node(id).parent {
-            self.calculate_child_modified_state(parent);
+        let mut current = Some(id);
+        while let Some(node) = current {
+            let child_modified = self
+                .children(node)
+                .iter()
+                .any(|&child| self.is_modified(child));
+            let entry = self.node_mut(node);
+            entry.child_modified = child_modified;
+            current = entry.parent;
         }
     }
 
     pub fn set_data_modified(&mut self, id: NodeId, value: bool) {
         self.node_mut(id).data_modified = value;
-        self.calculate_child_modified_state(id);
+        if value {
+            let mut current = self.parent(id);
+            while let Some(parent) = current {
+                let node = self.node_mut(parent);
+                if node.child_modified {
+                    break;
+                }
+                node.child_modified = true;
+                current = node.parent;
+            }
+        } else {
+            self.calculate_child_modified_state(id);
+        }
     }
 
     pub fn set_parent_data_modified(&mut self, id: NodeId, value: bool) {
@@ -600,39 +610,35 @@ impl NodeStore {
                 Ok(())
             }
             NodeKind::NbtFile {
-                path, compression, ..
+                path,
+                compression,
+                tree,
             } => {
-                let path = path.clone();
-                let compression = *compression;
-                match load_tree_file(&path, compression) {
-                    Ok(tree) => match tree_to_shared(&tree) {
-                        Some(shared) => {
-                            let entries = match &*shared.root.borrow() {
-                                TagValue::Compound(map) => map.iter_sorted(),
-                                _ => Vec::new(),
-                            };
-                            self.set_tree(id, shared);
-                            for (_, value) in entries {
-                                self.alloc(NodeKind::Tag { tag: value }, Some(id));
-                            }
-                            Ok(())
-                        }
-                        None => Err(format!(
-                            "Could not read NBT file: {}",
-                            path.to_string_lossy()
-                        )),
-                    },
-                    Err(error) => Err(format!(
-                        "Could not read NBT file {}: {error}",
-                        path.to_string_lossy()
-                    )),
+                let shared = match tree {
+                    Some(shared) => shared.clone(),
+                    None => {
+                        let nbt = load_tree_file(path, *compression).map_err(|e| {
+                            format!("Could not read NBT file {}: {e}", path.display())
+                        })?;
+                        tree_to_shared(&nbt)
+                            .ok_or_else(|| format!("Could not read NBT file: {}", path.display()))?
+                    }
+                };
+                let entries = match &*shared.root.borrow() {
+                    TagValue::Compound(map) => map.iter_sorted(),
+                    _ => Vec::new(),
+                };
+                self.set_tree(id, shared);
+                for (_, value) in entries {
+                    self.alloc(NodeKind::Tag { tag: value }, Some(id));
                 }
+                Ok(())
             }
             NodeKind::RegionFile { path, .. } => {
                 let path = path.clone();
                 match RegionFile::open(&path) {
                     Ok(region) => {
-                        let region = Rc::new(RefCell::new(region));
+                        let region = Arc::new(SharedCell::new(region));
                         let mut chunks = Vec::new();
                         for x in 0..32 {
                             for z in 0..32 {
@@ -665,7 +671,7 @@ impl NodeStore {
                 let path = path.clone();
                 match RegionFile::open_cubic(&path) {
                     Ok(region) => {
-                        let region = Rc::new(RefCell::new(region));
+                        let region = Arc::new(SharedCell::new(region));
                         let mut chunks = Vec::new();
                         for x in 0..32 {
                             for z in 0..32 {
@@ -771,7 +777,7 @@ impl NodeStore {
         }
     }
 
-    fn set_region(&mut self, id: NodeId, region: Option<Rc<RefCell<RegionFile>>>) {
+    fn set_region(&mut self, id: NodeId, region: Option<Arc<SharedCell<RegionFile>>>) {
         match self.node_mut(id).kind {
             NodeKind::RegionFile {
                 region: ref mut slot,
@@ -787,10 +793,6 @@ impl NodeStore {
 
     /// `DataNode.Release`
     pub fn release(&mut self, id: NodeId) {
-        let children = self.node(id).children.clone();
-        for child in children {
-            self.release(child);
-        }
         match self.node_mut(id).kind {
             NodeKind::NbtFile { ref mut tree, .. } => *tree = None,
             NodeKind::RegionChunk { ref mut tree, .. } => *tree = None,
@@ -811,13 +813,14 @@ impl NodeStore {
             }
             _ => {}
         }
-        let children = self.node(id).children.clone();
+        let children = std::mem::take(&mut self.node_mut(id).children);
         for child in children {
             self.kill(child);
         }
-        self.node_mut(id).children.clear();
         self.node_mut(id).expanded = false;
-        self.set_data_modified(id, false);
+        if self.is_modified(id) {
+            self.set_data_modified(id, false);
+        }
     }
 
     pub fn collapse(&mut self, id: NodeId) {
@@ -828,94 +831,101 @@ impl NodeStore {
 
     /// `DataNode.Save`
     pub fn save(&mut self, id: NodeId) -> Result<(), String> {
-        let children = self.node(id).children.clone();
-        for child in children {
-            if self.is_modified(child) {
-                self.save(child)?;
+        if !self.is_modified(id) {
+            return Ok(());
+        }
+        match self.kind(id) {
+            NodeKind::Directory { .. } => {
+                for child in self.children(id).to_vec() {
+                    self.save(child)?;
+                }
             }
-        }
-        if let Err(error) = self.save_core(id) {
-            // Saving descendants can clear child_modified before their owning
-            // file or chunk has actually made it to disk.
-            self.set_data_modified(id, true);
-            return Err(error);
-        }
-        self.set_data_modified(id, false);
-        Ok(())
-    }
-
-    pub fn save_all_roots(&mut self) -> Result<(), String> {
-        let roots = self.roots.clone();
-        for root in roots {
-            self.save(root)?;
-        }
-        Ok(())
-    }
-
-    fn save_core(&mut self, id: NodeId) -> Result<(), String> {
-        match &mut self.node_mut(id).kind {
             NodeKind::NbtFile {
                 path,
                 compression,
-                tree,
-                ..
+                tree: Some(tree),
             } => {
-                if let Some(tree) = tree {
-                    let path = path.clone();
-                    let compression = *compression;
-                    let nbt_tree = tree_from_shared(tree);
-                    save_tree_file(&path, compression, &nbt_tree).map_err(|error| {
-                        format!("Could not save {}: {error}", path.to_string_lossy())
-                    })?;
-                }
-                Ok(())
-            }
-            NodeKind::RegionChunk {
-                region, x, z, tree, ..
-            } => {
-                if let Some(tree) = tree {
-                    let bytes = tree_from_shared(tree)
-                        .to_bytes()
-                        .map_err(|error| format!("Could not serialize chunk: {error}"))?;
-                    let mut region = region.borrow_mut();
-                    region
-                        .write_chunk(*x, *z, &bytes)
-                        .map_err(|error| format!("Could not write chunk: {error}"))?;
-                }
-                Ok(())
+                save_tree_file(path, *compression, &tree_from_shared(tree))
+                    .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
             }
             NodeKind::RegionFile {
                 path,
-                region,
+                region: Some(region),
                 delete_queue,
             }
             | NodeKind::CubicRegion {
                 path,
-                region,
+                region: Some(region),
                 delete_queue,
             } => {
-                while let Some(key) = delete_queue.first() {
-                    let region = region.as_ref().ok_or_else(|| {
-                        format!(
-                            "Could not delete chunk {key} in {}: region is not open",
-                            path.display()
-                        )
-                    })?;
-                    region
-                        .borrow_mut()
-                        .delete_chunk(key.x, key.z)
-                        .map_err(|error| {
-                            format!(
-                                "Could not delete chunk {key} in {}: {error}",
-                                path.display()
-                            )
-                        })?;
-                    delete_queue.remove(0);
+                region
+                    .borrow_mut()
+                    .edit_atomically(|staged| {
+                        for &child in self.children(id) {
+                            if self.is_modified(child) {
+                                if let NodeKind::RegionChunk {
+                                    x,
+                                    z,
+                                    tree: Some(tree),
+                                    ..
+                                } = self.kind(child)
+                                {
+                                    staged.write_chunk(
+                                        *x,
+                                        *z,
+                                        &tree_from_shared(tree).to_bytes()?,
+                                    )?;
+                                }
+                            }
+                        }
+                        for key in delete_queue {
+                            staged.delete_chunk(key.x, key.z)?;
+                        }
+                        Ok(())
+                    })
+                    .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+                match &mut self.node_mut(id).kind {
+                    NodeKind::RegionFile { delete_queue, .. }
+                    | NodeKind::CubicRegion { delete_queue, .. } => delete_queue.clear(),
+                    _ => unreachable!(),
                 }
-                Ok(())
             }
-            NodeKind::Tag { .. } | NodeKind::Directory { .. } => Ok(()),
+            NodeKind::RegionChunk { .. } | NodeKind::Tag { .. } => {
+                if let Some(parent) = self.parent(id) {
+                    return self.save(parent);
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "Cannot save unloaded file {}",
+                    self.node_display(id)
+                ))
+            }
         }
+        // Clear dirty bits only after the owning file was committed.
+        let mut stack = vec![id];
+        while let Some(current) = stack.pop() {
+            stack.extend(
+                self.children(current)
+                    .iter()
+                    .copied()
+                    .filter(|&child| self.is_modified(child)),
+            );
+            let node = self.node_mut(current);
+            node.data_modified = false;
+            node.child_modified = false;
+        }
+        if let Some(parent) = self.parent(id) {
+            self.calculate_child_modified_state(parent);
+        }
+        Ok(())
+    }
+
+    pub fn save_all_roots(&mut self) -> Result<(), String> {
+        for root in self.roots.clone() {
+            self.save(root)?;
+        }
+        Ok(())
     }
 
     /// `DataNode.RefreshNode` — returns whether the node was expanded.
@@ -1471,7 +1481,7 @@ impl NodeStore {
                 }
                 if removed {
                     self.set_parent_data_modified(id, true);
-                    self.detach_and_kill(id);
+                    self.kill(id);
                     true
                 } else {
                     false
@@ -1495,16 +1505,11 @@ impl NodeStore {
                     delete_queue.push(key);
                 }
                 self.set_data_modified(parent, true);
-                self.detach_and_kill(id);
+                self.kill(id);
                 true
             }
             _ => false,
         }
-    }
-
-    fn detach_and_kill(&mut self, id: NodeId) {
-        self.detach(id);
-        self.kill(id);
     }
 
     pub fn copy_node(&self, id: NodeId) -> Option<ClipboardData> {
@@ -1686,7 +1691,7 @@ impl NodeStore {
                 continue;
             };
             if !values.iter().any(|value| ptr_eq(value, &tag)) {
-                self.detach_and_kill(child);
+                self.kill(child);
             }
         }
 
@@ -1860,16 +1865,9 @@ fn directory_path_name(path: &Path) -> String {
     }
 }
 
-/// Tries gzip then uncompressed, requiring a compound root.
+/// Identifies a candidate from its compression and root header.
 pub fn detect_nbt_compression(path: &str) -> Option<CompressionType> {
-    for compression in registry::nbt_file_compression_candidates() {
-        if let Ok(tree) = load_tree_file(path, compression) {
-            if tree.has_root() {
-                return Some(compression);
-            }
-        }
-    }
-    None
+    nbt_format::compression::probe_tree_file(Path::new(path)).ok()
 }
 
 /// Builds a shared tag from an owned one (re-export for the CLI).

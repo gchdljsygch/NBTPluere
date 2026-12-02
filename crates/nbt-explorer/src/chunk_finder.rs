@@ -28,6 +28,7 @@ struct CoordGroup {
     local_block_hint: String,
 }
 
+#[derive(Clone)]
 pub struct ChunkFinderState {
     pub root: Option<NodeId>,
     x: CoordGroup,
@@ -124,7 +125,7 @@ impl ChunkFinderState {
     /// `FindBlock.Search`: only directories, region files and chunks are
     /// descended; NBT files and other nodes are ignored.
     pub fn find(&self, store: &mut NodeStore) -> Option<NodeId> {
-        let root = self.root?;
+        let root = self.root.filter(|&id| store.is_alive(id))?;
         let rx = self.x.region?;
         let rz = self.z.region?;
         let lx = self.x.local_chunk?;
@@ -348,57 +349,26 @@ fn search(
     local_chunk_x: i32,
     local_chunk_z: i32,
 ) -> Option<NodeId> {
-    match store.kind(node) {
-        NodeKind::Directory { .. } => {
-            if store.expand(node).is_err() {
-                return None;
-            }
-            for child in store.children(node).to_vec() {
-                if let Some(result) = search(
-                    store,
-                    child,
-                    region_x,
-                    region_z,
-                    local_chunk_x,
-                    local_chunk_z,
-                ) {
-                    return Some(result);
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        match store.kind(node) {
+            NodeKind::Directory { .. } => {}
+            NodeKind::RegionFile { .. } => {
+                let key = nbt_model::format::region::parse_region_name(&store.node_path_name(node));
+                if !key.is_valid() || key.x != region_x || key.z != region_z {
+                    continue;
                 }
             }
-            None
+            NodeKind::RegionChunk { x, z, .. } if *x == local_chunk_x && *z == local_chunk_z => {
+                return Some(node)
+            }
+            _ => continue,
         }
-        NodeKind::RegionFile { .. } => {
-            let name = store.node_path_name(node);
-            let key = nbt_model::format::region::parse_region_name(&name);
-            if !key.is_valid() || key.x != region_x || key.z != region_z {
-                return None;
-            }
-            if store.expand(node).is_err() {
-                return None;
-            }
-            for child in store.children(node).to_vec() {
-                if let Some(result) = search(
-                    store,
-                    child,
-                    region_x,
-                    region_z,
-                    local_chunk_x,
-                    local_chunk_z,
-                ) {
-                    return Some(result);
-                }
-            }
-            None
+        if store.expand(node).is_ok() {
+            stack.extend(store.children(node).iter().rev().copied());
         }
-        NodeKind::RegionChunk { x, z, .. } => {
-            if *x == local_chunk_x && *z == local_chunk_z {
-                Some(node)
-            } else {
-                None
-            }
-        }
-        _ => None,
     }
+    None
 }
 
 #[cfg(test)]

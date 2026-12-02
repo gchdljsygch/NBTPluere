@@ -339,12 +339,12 @@ fn cubic_region_refresh_and_save_persist_only_confirmed_deletions() {
 }
 
 #[test]
-fn partial_deletion_failure_keeps_remaining_work_for_retry() {
+fn failed_region_save_keeps_all_edits_and_deletions_for_retry() {
     let dir = TempDir::new("delete-retry");
     let path = dir.file("r.0.0.mca");
     {
         let mut region = RegionFile::open(&path).unwrap();
-        for x in 0..3 {
+        for x in 0..4 {
             region
                 .write_chunk(x, 0, &sample_tree().to_bytes().unwrap())
                 .unwrap();
@@ -355,12 +355,19 @@ fn partial_deletion_failure_keeps_remaining_work_for_retry() {
     let length = file.metadata().unwrap().len();
     file.set_len(length - 4096).unwrap();
     let (mut store, root) = open(&path);
-    for key in ["0.0", "2.0", "1.0"] {
+    let before = std::fs::read(&path).unwrap();
+    let chunk = child_path_named(&store, root, "2.0");
+    store.expand(chunk).unwrap();
+    let name = child_named(&store, chunk, "Name");
+    assert!(store.set_string_value(name, "Changed"));
+    for key in ["0.0", "3.0", "1.0"] {
         let chunk = child_path_named(&store, root, key);
         assert!(store.delete_node(chunk));
     }
     let error = store.save_all_roots().unwrap_err();
-    assert!(error.contains("(2, 0)"));
+    assert!(error.contains("(3, 0)"));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(store.is_modified(chunk));
     assert!(store.has_modifications());
     let NodeKind::RegionFile {
         region: Some(region),
@@ -372,16 +379,25 @@ fn partial_deletion_failure_keeps_remaining_work_for_retry() {
     };
     assert_eq!(
         delete_queue.iter().map(|key| key.x).collect::<Vec<_>>(),
-        [2, 1]
+        [0, 3, 1]
     );
-    assert_eq!(region.borrow().has_chunk(0, 0), Some(false));
+    assert_eq!(region.borrow().has_chunk(0, 0), Some(true));
     assert_eq!(region.borrow().has_chunk(1, 0), Some(true));
     file.set_len(length).unwrap();
+    drop(file);
     *region.borrow_mut() = RegionFile::open(&path).unwrap();
+    let repaired = std::fs::read(&path).unwrap();
     store.save_all_roots().unwrap();
+    assert_eq!(std::fs::read(format!("{path}.bak")).unwrap(), repaired);
     assert!(!store.has_modifications());
-    let on_disk = RegionFile::open(&path).unwrap();
-    for x in 0..3 {
+    let mut on_disk = RegionFile::open(&path).unwrap();
+    let payload = on_disk.get_chunk_data(2, 0).unwrap().unwrap();
+    let tree = NbtTree::read_from(&mut &payload[..]).unwrap();
+    assert_eq!(
+        tree.root.unwrap().get("Name"),
+        Some(&Tag::String("Changed".into()))
+    );
+    for x in [0, 1, 3] {
         assert_eq!(on_disk.has_chunk(x, 0), Some(false));
     }
 }
@@ -512,4 +528,50 @@ fn file_type_registry_behaviour() {
     let mut store = NodeStore::new();
     let failures = store.open_paths(&[dir.file("notnbt.dat")]);
     assert_eq!(failures, 1);
+}
+
+#[test]
+fn directory_probes_headers_and_explicit_open_reuses_validated_tree() {
+    let dir = TempDir::new("lazy-load");
+    let bad = dir.file("truncated.dat");
+    std::fs::write(&bad, [10, 0]).unwrap();
+    let (mut store, directory) = open(dir.0.to_str().unwrap());
+    let candidate = child_path_named(&store, directory, "truncated.dat");
+    assert!(store.compound_tag(candidate).is_none());
+    assert!(store.expand(candidate).is_err());
+    assert_eq!(store.open_paths(&[bad]), 1);
+
+    let first = write_sample(&dir, "first.nbt");
+    let second = write_sample(&dir, "second.dat");
+    assert_eq!(store.open_paths(&[first, second.clone()]), 0);
+    let id = store.roots()[1];
+    std::fs::remove_file(second).unwrap();
+    store.expand(id).unwrap();
+    assert_eq!(
+        store.node_display(child_named(&store, id, "Name")),
+        "Name: World"
+    );
+}
+
+#[test]
+fn failed_backup_keeps_document_dirty_and_clean_save_preserves_backup() {
+    let dir = TempDir::new("backup-retry");
+    let path = write_sample(&dir, "level.dat");
+    let original = std::fs::read(&path).unwrap();
+    let backup = dir.file("level.dat.bak");
+    let (mut store, root) = open(&path);
+    let name = child_named(&store, root, "Name");
+    store.set_string_value(name, "Changed");
+    std::fs::create_dir(&backup).unwrap();
+    assert!(store.save_all_roots().is_err());
+    assert!(store.is_modified(name));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    std::fs::remove_dir(&backup).unwrap();
+    store.save_all_roots().unwrap();
+    store.save_all_roots().unwrap();
+    assert_eq!(std::fs::read(backup).unwrap(), original);
+    assert_eq!(
+        reload(&path).root.unwrap().get("Name"),
+        Some(&Tag::String("Changed".into()))
+    );
 }

@@ -121,13 +121,31 @@ fn is_integer(text: &str) -> bool {
 /// Applies the registry the way `DirectoryDataNode.ExpandCore` does: every
 /// matching record creates a node and the last one wins.
 pub fn create_node_for_path(path: &str) -> Option<NodeKind> {
-    let mut result = None;
-    for record in REGISTERED_TYPES {
-        if (record.name_pattern_test)(path) {
-            result = create_node(record.file_type, path);
+    create_node(registered_type(path)?, path)
+}
+
+fn registered_type(path: &str) -> Option<FileType> {
+    REGISTERED_TYPES
+        .iter()
+        .rev()
+        .find(|record| (record.name_pattern_test)(path))
+        .map(|record| record.file_type)
+}
+
+/// Explicit opens validate the entire file once, including unregistered extensions.
+/// The node retains that tree until expansion or refresh.
+pub(crate) fn open_document(path: &str) -> Option<NodeKind> {
+    match registered_type(path).unwrap_or(FileType::NbtFile) {
+        FileType::NbtFile => {
+            let (nbt, compression) = nbt_format::compression::load_tree_file_auto(path).ok()?;
+            Some(NodeKind::NbtFile {
+                path: Path::new(path).to_owned(),
+                compression,
+                tree: Some(crate::tree_to_shared(&nbt)?),
+            })
         }
+        file_type => create_node(file_type, path),
     }
-    result
 }
 
 fn create_node(file_type: FileType, path: &str) -> Option<NodeKind> {
@@ -146,8 +164,7 @@ fn create_node(file_type: FileType, path: &str) -> Option<NodeKind> {
     }
 }
 
-/// `NbtFileDataNode.TryCreateFrom`: gzip first, then uncompressed; the payload
-/// must contain a compound root.
+/// Recognize the root header without parsing the payload during directory discovery.
 pub fn open_nbt_file(path: &str) -> Option<NodeKind> {
     let compression = detect_nbt_compression(path)?;
     Some(NodeKind::NbtFile {

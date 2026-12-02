@@ -22,6 +22,7 @@
 //! Behavioural quirks of the original C# code are intentional and documented
 //! at each site.
 
+mod atomic_save;
 pub mod compound;
 pub mod compression;
 pub mod error;
