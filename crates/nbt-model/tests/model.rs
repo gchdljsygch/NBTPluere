@@ -287,7 +287,14 @@ fn region_chunk_delete_is_deferred_until_save() {
     store.expand(root).unwrap();
     let chunk = child_path_named(&store, root, "1.2");
     assert!(store.delete_node(chunk));
-    // Still present on disk before Save.
+    assert!(store.has_modifications());
+    // Refresh discards the queued deletion and restores the chunk. A later
+    // Save must leave it on disk until the user deletes it again.
+    assert!(store.refresh(root));
+    assert!(!store.has_modifications());
+    let chunk = child_path_named(&store, root, "1.2");
+    store.save_all_roots().unwrap();
+    assert!(store.delete_node(chunk));
     {
         let region = RegionFile::open(&path).unwrap();
         assert_eq!(region.has_chunk(1, 2), Some(true));
@@ -295,6 +302,88 @@ fn region_chunk_delete_is_deferred_until_save() {
     store.save_all_roots().unwrap();
     let region = RegionFile::open(&path).unwrap();
     assert_eq!(region.has_chunk(1, 2), Some(false));
+    assert!(!store.has_modifications());
+}
+
+#[test]
+fn cubic_region_refresh_and_save_persist_only_confirmed_deletions() {
+    let dir = TempDir::new("cubic-delete");
+    let path = dir.file("r2.0.0.0.mca");
+    let bytes = sample_tree().to_bytes().unwrap();
+    {
+        let mut region = RegionFile::open_cubic(&path).unwrap();
+        region.write_chunk(1, 2, &bytes).unwrap();
+        region.write_chunk(0, 4, &bytes).unwrap();
+    }
+    let (mut store, root) = open(&path);
+    assert_eq!(store.children(root).len(), 2);
+    let chunk = child_path_named(&store, root, "1.2");
+    assert!(store.delete_node(chunk));
+    assert!(store.refresh(root));
+    store.save_all_roots().unwrap();
+    let chunk = child_path_named(&store, root, "1.2");
+    assert!(store.delete_node(chunk));
+    assert_eq!(
+        RegionFile::open_cubic(&path)
+            .unwrap()
+            .get_chunk_data(1, 2)
+            .unwrap(),
+        Some(bytes.clone())
+    );
+    store.save_all_roots().unwrap();
+    let mut region = RegionFile::open_cubic(&path).unwrap();
+    assert_eq!(region.has_chunk(1, 2), Some(false));
+    assert_eq!(region.get_timestamp(1, 2), Some(0));
+    assert_eq!(region.get_chunk_data(0, 4).unwrap(), Some(bytes));
+    assert!(!store.has_modifications());
+}
+
+#[test]
+fn partial_deletion_failure_keeps_remaining_work_for_retry() {
+    let dir = TempDir::new("delete-retry");
+    let path = dir.file("r.0.0.mca");
+    {
+        let mut region = RegionFile::open(&path).unwrap();
+        for x in 0..3 {
+            region
+                .write_chunk(x, 0, &sample_tree().to_bytes().unwrap())
+                .unwrap();
+        }
+    }
+    // The last chunk is listed in the header, but its sector is missing.
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let length = file.metadata().unwrap().len();
+    file.set_len(length - 4096).unwrap();
+    let (mut store, root) = open(&path);
+    for key in ["0.0", "2.0", "1.0"] {
+        let chunk = child_path_named(&store, root, key);
+        assert!(store.delete_node(chunk));
+    }
+    let error = store.save_all_roots().unwrap_err();
+    assert!(error.contains("(2, 0)"));
+    assert!(store.has_modifications());
+    let NodeKind::RegionFile {
+        region: Some(region),
+        delete_queue,
+        ..
+    } = store.kind(root)
+    else {
+        panic!()
+    };
+    assert_eq!(
+        delete_queue.iter().map(|key| key.x).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert_eq!(region.borrow().has_chunk(0, 0), Some(false));
+    assert_eq!(region.borrow().has_chunk(1, 0), Some(true));
+    file.set_len(length).unwrap();
+    *region.borrow_mut() = RegionFile::open(&path).unwrap();
+    store.save_all_roots().unwrap();
+    assert!(!store.has_modifications());
+    let on_disk = RegionFile::open(&path).unwrap();
+    for x in 0..3 {
+        assert_eq!(on_disk.has_chunk(x, 0), Some(false));
+    }
 }
 
 #[test]

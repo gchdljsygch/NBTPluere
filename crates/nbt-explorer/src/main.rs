@@ -76,7 +76,13 @@ fn main() -> eframe::Result<()> {
             // egui's built-in zoom shortcuts, which would forget the value.
             ctx.options_mut(|options| options.zoom_with_keyboard = false);
             let icons = icons::Icons::load(ctx);
-            Ok(Box::new(App::new(args.clone(), icons, settings)))
+            let mut app = App::new(icons, settings);
+            if args.is_empty() {
+                app.open_minecraft_directory();
+            } else {
+                app.open_paths(args);
+            }
+            Ok(Box::new(app))
         }),
     )
 }
@@ -119,6 +125,7 @@ enum Action {
 enum Pending {
     OpenFileDialog,
     OpenFolderDialog,
+    OpenPaths(Vec<String>),
     OpenMinecraft,
     Refresh(NodeId),
     Exit,
@@ -169,9 +176,9 @@ struct App {
 }
 
 impl App {
-    fn new(args: Vec<String>, icons: icons::Icons, settings: settings::Settings) -> App {
+    fn new(icons: icons::Icons, settings: settings::Settings) -> App {
         let ui_scale = settings.ui_scale;
-        let mut app = App {
+        App {
             store: NodeStore::new(),
             icons,
             settings,
@@ -190,14 +197,7 @@ impl App {
             clipboard: arboard::Clipboard::new().ok(),
             replace_window: None,
             close_requested: false,
-        };
-
-        if args.is_empty() {
-            app.open_minecraft_directory();
-        } else {
-            app.open_paths(args);
         }
-        app
     }
 
     // ------------------------------------------------------------------
@@ -297,6 +297,7 @@ impl App {
                     self.open_paths(vec![text]);
                 }
             }
+            Pending::OpenPaths(paths) => self.open_paths(paths),
             Pending::OpenMinecraft => self.open_minecraft_directory(),
             Pending::Refresh(node) => {
                 if self.store.refresh(node) {
@@ -345,7 +346,9 @@ impl App {
             Action::OpenMinecraft => {
                 self.confirm("Open Minecraft save folder anyway?", Pending::OpenMinecraft)
             }
-            Action::OpenPath(paths) => self.open_paths(paths),
+            Action::OpenPath(paths) => {
+                self.confirm("Open the selected paths anyway?", Pending::OpenPaths(paths))
+            }
             Action::OpenInExplorer => {
                 if let Some(node) = self.primary {
                     if let NodeKind::Directory { path } = self.store.kind(node) {
@@ -2051,6 +2054,9 @@ impl App {
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        if self.message.is_some() || self.dialog.is_some() {
+            return;
+        }
         let files = ctx.input(|input| input.raw.dropped_files.clone());
         if files.is_empty() {
             return;
@@ -2061,7 +2067,7 @@ impl App {
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
         if !paths.is_empty() {
-            self.open_paths(paths);
+            self.handle(Action::OpenPath(paths), ctx);
         }
     }
 
@@ -2336,6 +2342,79 @@ impl App {
 
         if let Some(action) = action {
             self.handle(action, ctx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct DroppedPath(&'static str);
+
+    impl egui::DroppedFile for DroppedPath {
+        fn path(&self) -> &Path {
+            Path::new(self.0)
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            unreachable!("opening uses the file path")
+        }
+    }
+
+    #[test]
+    fn recent_and_dropped_paths_wait_for_confirmation_and_cancel_keeps_edits() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(icons::Icons::load(&ctx), settings::Settings::default());
+        let root = app.store.add_root(NodeKind::Directory {
+            path: "current".into(),
+        });
+        app.store.set_data_modified(root, true);
+        app.primary = Some(root);
+
+        for dropped in [false, true] {
+            let mut input = egui::RawInput::default();
+            let mut paths = vec!["next.dat".to_owned()];
+            if dropped {
+                paths.push("another.dat".to_owned());
+                input.dropped_files = vec![
+                    Arc::new(DroppedPath("next.dat")),
+                    Arc::new(DroppedPath("another.dat")),
+                ];
+            }
+            ctx.run_ui(input, |_| {
+                if dropped {
+                    app.handle_dropped_files(&ctx);
+                } else {
+                    app.handle(Action::OpenPath(paths.clone()), &ctx);
+                }
+            })
+            .textures_delta
+            .clear();
+            assert!(app.message.as_ref().unwrap().ok_cancel);
+            assert!(
+                matches!(&app.message_ok, Some(Pending::OpenPaths(pending)) if *pending == paths)
+            );
+
+            let escape = egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let input = egui::RawInput {
+                events: vec![escape],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |_| app.draw_dialogs(&ctx))
+                .textures_delta
+                .clear();
+            assert!(app.message.is_none() && app.message_ok.is_none());
+            assert_eq!(app.store.roots(), &[root]);
+            assert_eq!(app.primary, Some(root));
+            assert!(app.store.has_modifications());
         }
     }
 }

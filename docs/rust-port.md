@@ -84,6 +84,10 @@ cargo build --release
 11. **`nbtutil` 未知选项**：原版 NDesk 抛出未捕获异常；Rust 版打印 `No option found for: ...` 并退出 2。
 12. **界面缩放**：原版按系统 DPI 与字号自动缩放，没有手动入口。Rust 版默认以 125% 绘制（`settings::DEFAULT_UI_SCALE`，文字、图标、行高与点击区域一起放大，窗口初始尺寸同步预乘），并新增 `View` 菜单：`Zoom In`/`Zoom Out`/`Reset Zoom`（`Ctrl +`、`Ctrl -`、`Ctrl 0`）与 100%–200% 预设，选择写入 `settings.ini`。`Ctrl 0` 恢复到默认 125% 而非 100%。
 
+NBT 读写最多支持 128 层容器。根 Compound 算一层，每嵌套一个 List 或 Compound 再算一层。数组读取按实际收到的数据增长，遇到截断会返回错误。
+
+普通和 Cubic region 的区块删除都在保存时写入磁盘。批量删除中途失败时，错误消息会指出文件和区块坐标，剩余删除可再次保存。刷新 region 会放弃该 region 尚未保存的删除。通过最近文件、最近文件夹或拖放替换当前文档时，若有未保存修改，界面会先请求确认。
+
 ## 测试
 
 ```powershell

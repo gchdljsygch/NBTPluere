@@ -141,6 +141,7 @@ fn create_node(file_type: FileType, path: &str) -> Option<NodeKind> {
         FileType::CubicRegionFile => Some(NodeKind::CubicRegion {
             path: Path::new(path).to_path_buf(),
             region: None,
+            delete_queue: Vec::new(),
         }),
     }
 }

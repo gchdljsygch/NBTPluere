@@ -162,6 +162,10 @@ impl RegionFile {
         (self.sector_ints * 4) as u64
     }
 
+    fn header_sectors(&self) -> usize {
+        (2 * self.sector_ints * 4).div_ceil(self.sector_bytes)
+    }
+
     fn metadata_len(&self) -> Result<u64> {
         let file = self
             .file
@@ -213,15 +217,13 @@ impl RegionFile {
         }
 
         let sector_count = (length / sector_bytes as u64) as usize;
-        if sector_count < 2 {
-            // Substrate indexes sectorFree[0] and [1]; anything smaller is not
-            // a usable region file.
+        let header_sectors = self.header_sectors();
+        if sector_count < header_sectors {
             return Err(NbtError::Region("Not a valid region file.".to_string()));
         }
 
         let mut sector_free = vec![true; sector_count];
-        sector_free[0] = false;
-        sector_free[1] = false;
+        sector_free[..header_sectors].fill(false);
 
         // Offset table.
         let mut offsets_buffer = vec![0u8; sector_ints * 4];
@@ -235,15 +237,10 @@ impl RegionFile {
             let bytes: [u8; 4] = offsets_buffer[i * 4..i * 4 + 4].try_into().unwrap();
             let offset = i32::from_be_bytes(bytes);
             self.offsets[i] = offset;
-            if offset != 0
-                && ((offset >> 8) as i64 + (offset & 0xFF) as i64) <= sector_free.len() as i64
-            {
-                for sector_num in 0..(offset & 0xFF) as usize {
-                    let index = (offset >> 8) as usize + sector_num;
-                    if index < sector_free.len() {
-                        sector_free[index] = false;
-                    }
-                }
+            let start = (offset as u32 >> 8) as usize;
+            let end = start + (offset & 0xff) as usize;
+            if let Some(sectors) = sector_free.get_mut(start..end) {
+                sectors.fill(false);
             }
         }
 
@@ -291,7 +288,7 @@ impl RegionFile {
             return Ok(None);
         }
 
-        let sector_number = (offset >> 8) as usize;
+        let sector_number = (offset as u32 >> 8) as usize;
         let num_sectors = (offset & 0xFF) as usize;
         if sector_number + num_sectors > self.sector_free.len() {
             return Ok(None);
@@ -349,7 +346,7 @@ impl RegionFile {
 
         let sector_bytes = self.sector_bytes;
         let offset = self.offsets[index];
-        let mut sector_number = (offset >> 8) as usize;
+        let mut sector_number = (offset as u32 >> 8) as usize;
         let sectors_allocated = (offset & 0xFF) as usize;
         let sectors_needed = (length + CHUNK_HEADER_SIZE) / sector_bytes + 1;
 
@@ -358,13 +355,14 @@ impl RegionFile {
             return Ok(());
         }
 
-        if sector_number != 0 && sectors_allocated == sectors_needed {
+        let header_sectors = self.header_sectors();
+        if sector_number >= header_sectors && sectors_allocated == sectors_needed {
             // Reuse the existing allocation.
             self.write_at(sector_number, &compressed)?;
         } else {
             // Free the old sectors.
             for i in 0..sectors_allocated {
-                if sector_number + i < self.sector_free.len() {
+                if (header_sectors..self.sector_free.len()).contains(&(sector_number + i)) {
                     self.sector_free[sector_number + i] = true;
                 }
             }
@@ -443,50 +441,59 @@ impl RegionFile {
     }
 
     fn set_offset(&mut self, index: usize, offset: i32) -> Result<()> {
-        self.offsets[index] = offset;
         let file = self.file_mut()?;
         file.seek(SeekFrom::Start((index * 4) as u64))
             .map_err(|e| NbtError::Region(e.to_string()))?;
         file.write_all(&offset.to_be_bytes())
             .map_err(|e| NbtError::Region(e.to_string()))?;
-        file.flush().ok();
+        file.flush()?;
+        self.offsets[index] = offset;
         Ok(())
     }
 
     fn set_timestamp(&mut self, index: usize, value: i32) -> Result<()> {
-        self.timestamps[index] = value;
         let position = self.timestamp_table_offset() + (index * 4) as u64;
         let file = self.file_mut()?;
         file.seek(SeekFrom::Start(position))
             .map_err(|e| NbtError::Region(e.to_string()))?;
         file.write_all(&value.to_be_bytes())
             .map_err(|e| NbtError::Region(e.to_string()))?;
-        file.flush().ok();
+        file.flush()?;
+        self.timestamps[index] = value;
         Ok(())
     }
 
     pub fn delete_chunk(&mut self, x: i32, z: i32) -> Result<()> {
         let Some(index) = Self::index(x, z) else {
-            return Ok(());
+            return Err(NbtError::Region(format!(
+                "Invalid chunk coordinates ({x}, {z})"
+            )));
         };
         let offset = self.offsets[index];
-        let sector_number = (offset >> 8) as usize;
-        let sectors_allocated = (offset & 0xFF) as usize;
-        if sectors_allocated > 0 {
+        let start = (offset as u32 >> 8) as usize;
+        let end = start + (offset & 0xFF) as usize;
+        if end > self.sector_free.len() {
+            return Err(NbtError::Region(format!(
+                "Invalid sector range for chunk ({x}, {z})"
+            )));
+        }
+        // Older cubic files may point inside the tables. Remove their entry
+        // without zeroing neighboring offsets or timestamps.
+        let payload_start = start.max(self.header_sectors());
+        if payload_start < end {
             let sector_bytes = self.sector_bytes;
             let empty = vec![0u8; sector_bytes];
             let file = self.file_mut()?;
-            file.seek(SeekFrom::Start((sector_number * sector_bytes) as u64))
+            file.seek(SeekFrom::Start(payload_start as u64 * sector_bytes as u64))
                 .map_err(|e| NbtError::Region(e.to_string()))?;
-            for _ in 0..sectors_allocated {
+            for _ in payload_start..end {
                 file.write_all(&empty)
                     .map_err(|e| NbtError::Region(e.to_string()))?;
             }
-            file.flush().ok();
+            file.flush()?;
         }
-        self.set_offset(index, 0)?;
         self.set_timestamp(index, 0)?;
-        Ok(())
+        self.set_offset(index, 0)
     }
 
     pub fn close(&mut self) {

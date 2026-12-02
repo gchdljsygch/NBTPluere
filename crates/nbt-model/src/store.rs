@@ -131,6 +131,7 @@ pub enum NodeKind {
     CubicRegion {
         path: PathBuf,
         region: Option<Rc<RefCell<RegionFile>>>,
+        delete_queue: Vec<RegionKey>,
     },
     /// `DirectoryDataNode`
     Directory { path: PathBuf },
@@ -793,12 +794,17 @@ impl NodeStore {
         match self.node_mut(id).kind {
             NodeKind::NbtFile { ref mut tree, .. } => *tree = None,
             NodeKind::RegionChunk { ref mut tree, .. } => *tree = None,
-            NodeKind::RegionFile { ref mut region, .. } => {
-                if let Some(region) = region.take() {
-                    region.borrow_mut().close();
-                }
+            NodeKind::RegionFile {
+                ref mut region,
+                ref mut delete_queue,
+                ..
             }
-            NodeKind::CubicRegion { ref mut region, .. } => {
+            | NodeKind::CubicRegion {
+                ref mut region,
+                ref mut delete_queue,
+                ..
+            } => {
+                delete_queue.clear();
                 if let Some(region) = region.take() {
                     region.borrow_mut().close();
                 }
@@ -828,7 +834,12 @@ impl NodeStore {
                 self.save(child)?;
             }
         }
-        self.save_core(id)?;
+        if let Err(error) = self.save_core(id) {
+            // Saving descendants can clear child_modified before their owning
+            // file or chunk has actually made it to disk.
+            self.set_data_modified(id, true);
+            return Err(error);
+        }
         self.set_data_modified(id, false);
         Ok(())
     }
@@ -842,7 +853,7 @@ impl NodeStore {
     }
 
     fn save_core(&mut self, id: NodeId) -> Result<(), String> {
-        match self.kind(id) {
+        match &mut self.node_mut(id).kind {
             NodeKind::NbtFile {
                 path,
                 compression,
@@ -874,24 +885,35 @@ impl NodeStore {
                 Ok(())
             }
             NodeKind::RegionFile {
+                path,
                 region,
                 delete_queue,
-                ..
+            }
+            | NodeKind::CubicRegion {
+                path,
+                region,
+                delete_queue,
             } => {
-                if let Some(region) = region {
-                    let mut region = region.borrow_mut();
-                    for key in delete_queue.iter() {
-                        if region.has_chunk(key.x, key.z).unwrap_or(false) {
-                            let _ = region.delete_chunk(key.x, key.z);
-                        }
-                    }
-                }
-                if let NodeKind::RegionFile { delete_queue, .. } = &mut self.node_mut(id).kind {
-                    delete_queue.clear();
+                while let Some(key) = delete_queue.first() {
+                    let region = region.as_ref().ok_or_else(|| {
+                        format!(
+                            "Could not delete chunk {key} in {}: region is not open",
+                            path.display()
+                        )
+                    })?;
+                    region
+                        .borrow_mut()
+                        .delete_chunk(key.x, key.z)
+                        .map_err(|error| {
+                            format!(
+                                "Could not delete chunk {key} in {}: {error}",
+                                path.display()
+                            )
+                        })?;
+                    delete_queue.remove(0);
                 }
                 Ok(())
             }
-            NodeKind::CubicRegion { .. } => Ok(()),
             NodeKind::Tag { .. } | NodeKind::Directory { .. } => Ok(()),
         }
     }
@@ -1463,11 +1485,14 @@ impl NodeStore {
                 let Some(parent) = self.parent(id) else {
                     return false;
                 };
-                if let NodeKind::RegionFile { delete_queue, .. } = &mut self.node_mut(parent).kind {
-                    let key = RegionKey::new(x, z);
-                    if !delete_queue.contains(&key) {
-                        delete_queue.push(key);
-                    }
+                let delete_queue = match &mut self.node_mut(parent).kind {
+                    NodeKind::RegionFile { delete_queue, .. }
+                    | NodeKind::CubicRegion { delete_queue, .. } => delete_queue,
+                    _ => return false,
+                };
+                let key = RegionKey::new(x, z);
+                if !delete_queue.contains(&key) {
+                    delete_queue.push(key);
                 }
                 self.set_data_modified(parent, true);
                 self.detach_and_kill(id);

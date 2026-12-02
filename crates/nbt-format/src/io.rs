@@ -19,6 +19,10 @@ use crate::error::{NbtError, Result};
 use crate::tag::{Tag, TagList, TagType};
 use std::io::{Read, Write};
 
+/// Counts open lists and compounds, including the root. Parsed trees are also
+/// traversed recursively by the editor, serializer and drop implementations.
+const MAX_CONTAINER_DEPTH: usize = 128;
+
 /// A parsed NBT tree: a root compound plus the name stored in the root header.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NbtTree {
@@ -70,7 +74,7 @@ impl NbtTree {
             });
         }
         let name = read_string(reader)?;
-        let root = read_compound_payload(reader)?;
+        let root = read_compound_payload(reader, 1)?;
         Ok(NbtTree {
             name,
             root: Some(root),
@@ -82,7 +86,7 @@ impl NbtTree {
         if let Some(root) = &self.root {
             writer.write_all(&[TagType::Compound as u8])?;
             write_string(writer, &self.name)?;
-            write_compound_payload(writer, root)?;
+            write_compound_payload(writer, root, 1)?;
         }
         Ok(())
     }
@@ -107,9 +111,9 @@ fn read_some<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize> {
 }
 
 fn read_exact_bytes<R: Read>(reader: &mut R, len: usize) -> Result<Vec<u8>> {
-    let mut buf = vec![0u8; len];
-    let read = read_some(reader, &mut buf)?;
-    if read < len {
+    let mut buf = Vec::new();
+    reader.take(len as u64).read_to_end(&mut buf)?;
+    if buf.len() < len {
         // Substrate would silently use zero-filled bytes on a short read.
         // Treat truncation as an error like every other malformed input.
         return Err(NbtError::EndOfStream);
@@ -173,7 +177,14 @@ pub fn write_string<W: Write>(writer: &mut W, value: &str) -> Result<()> {
 /// Reads a tag payload for a known type.  `TAG_END` returns `Tag::End` (the
 /// reader never reaches this case because END is handled as a terminator).
 pub fn read_tag_value<R: Read>(reader: &mut R, tag_type: TagType) -> Result<Tag> {
+    read_value_at_depth(reader, tag_type, 0)
+}
+
+fn read_value_at_depth<R: Read>(reader: &mut R, tag_type: TagType, depth: usize) -> Result<Tag> {
+    check_nesting(tag_type, depth)?;
     match tag_type {
+        TagType::List => read_list(reader, depth + 1),
+        TagType::Compound => Ok(Tag::Compound(read_compound_payload(reader, depth + 1)?)),
         TagType::End => Ok(Tag::End),
         TagType::Byte => Ok(Tag::Byte(read_u8_raw(reader)?)),
         TagType::Short => Ok(Tag::Short(read_i16(reader)?)),
@@ -190,14 +201,12 @@ pub fn read_tag_value<R: Read>(reader: &mut R, tag_type: TagType) -> Result<Tag>
             Ok(Tag::ByteArray(data))
         }
         TagType::String => Ok(Tag::String(read_string(reader)?)),
-        TagType::List => read_list(reader),
-        TagType::Compound => Ok(Tag::Compound(read_compound_payload(reader)?)),
         TagType::IntArray => {
             let len = read_i32(reader)?;
             if len < 0 {
                 return Err(NbtError::NegativeLength);
             }
-            let mut data = Vec::with_capacity(len as usize);
+            let mut data = Vec::new();
             for _ in 0..len {
                 data.push(read_i32(reader)?);
             }
@@ -208,7 +217,7 @@ pub fn read_tag_value<R: Read>(reader: &mut R, tag_type: TagType) -> Result<Tag>
             if len < 0 {
                 return Err(NbtError::NegativeLength);
             }
-            let mut data = Vec::with_capacity(len as usize);
+            let mut data = Vec::new();
             for _ in 0..len {
                 data.push(read_i64(reader)?);
             }
@@ -219,7 +228,7 @@ pub fn read_tag_value<R: Read>(reader: &mut R, tag_type: TagType) -> Result<Tag>
             if len < 0 {
                 return Err(NbtError::NegativeLength);
             }
-            let mut data = Vec::with_capacity(len as usize);
+            let mut data = Vec::new();
             for _ in 0..len {
                 data.push(read_i16(reader)?);
             }
@@ -236,7 +245,7 @@ fn read_array<const N: usize, R: Read>(reader: &mut R) -> Result<[u8; N]> {
     Ok(b)
 }
 
-fn read_list<R: Read>(reader: &mut R) -> Result<Tag> {
+fn read_list<R: Read>(reader: &mut R, depth: usize) -> Result<Tag> {
     let value_type_byte = read_u8_raw(reader)?;
     if TagType::is_out_of_range(value_type_byte) {
         return Err(NbtError::InvalidType(value_type_byte));
@@ -255,14 +264,14 @@ fn read_list<R: Read>(reader: &mut R) -> Result<Tag> {
 
     let mut list = TagList::new(value_type);
     for _ in 0..len {
-        let item = read_tag_value(reader, value_type)?;
+        let item = read_value_at_depth(reader, value_type, depth)?;
         // `Add` enforces the type; the reader produced a matching type.
         list.items_mut().push(item);
     }
     Ok(Tag::List(list))
 }
 
-fn read_compound_payload<R: Read>(reader: &mut R) -> Result<TagCompound> {
+fn read_compound_payload<R: Read>(reader: &mut R, depth: usize) -> Result<TagCompound> {
     let mut compound = TagCompound::new();
     loop {
         let type_byte = read_u8_raw(reader)?;
@@ -274,7 +283,7 @@ fn read_compound_payload<R: Read>(reader: &mut R) -> Result<TagCompound> {
             return Err(NbtError::InvalidType(type_byte));
         };
         let name = read_string(reader)?;
-        let value = read_tag_value(reader, tag_type)?;
+        let value = read_value_at_depth(reader, tag_type, depth)?;
         // `parent[name] = value`: duplicates overwrite in place.
         compound.set(name, value);
     }
@@ -282,6 +291,20 @@ fn read_compound_payload<R: Read>(reader: &mut R) -> Result<TagCompound> {
 
 /// Writes a tag payload for its type.
 pub fn write_tag_value<W: Write>(writer: &mut W, tag: &Tag) -> Result<()> {
+    write_value_at_depth(writer, tag, 0)
+}
+
+fn check_nesting(tag_type: TagType, depth: usize) -> Result<()> {
+    if depth >= MAX_CONTAINER_DEPTH && matches!(tag_type, TagType::List | TagType::Compound) {
+        return Err(NbtError::InvalidData(format!(
+            "NBT nesting exceeds {MAX_CONTAINER_DEPTH} containers"
+        )));
+    }
+    Ok(())
+}
+
+fn write_value_at_depth<W: Write>(writer: &mut W, tag: &Tag, depth: usize) -> Result<()> {
+    check_nesting(tag.tag_type(), depth)?;
     match tag {
         Tag::End => {}
         Tag::Byte(v) => writer.write_all(&[*v])?,
@@ -304,11 +327,11 @@ pub fn write_tag_value<W: Write>(writer: &mut W, tag: &Tag) -> Result<()> {
                 writer.write_all(&[list.value_type() as u8])?;
                 writer.write_all(&(list.len() as i32).to_be_bytes())?;
                 for item in list.items() {
-                    write_tag_value(writer, item)?;
+                    write_value_at_depth(writer, item, depth + 1)?;
                 }
             }
         }
-        Tag::Compound(compound) => write_compound_payload(writer, compound)?,
+        Tag::Compound(compound) => write_compound_payload(writer, compound, depth + 1)?,
         Tag::IntArray(data) => {
             writer.write_all(&(data.len() as i32).to_be_bytes())?;
             for v in data {
@@ -331,19 +354,23 @@ pub fn write_tag_value<W: Write>(writer: &mut W, tag: &Tag) -> Result<()> {
     Ok(())
 }
 
-fn write_named_tag<W: Write>(writer: &mut W, name: &str, tag: &Tag) -> Result<()> {
+fn write_named_tag<W: Write>(writer: &mut W, name: &str, tag: &Tag, depth: usize) -> Result<()> {
     let tag_type = tag.tag_type();
     writer.write_all(&[tag_type as u8])?;
     if tag_type != TagType::End {
         write_string(writer, name)?;
-        write_tag_value(writer, tag)?;
+        write_value_at_depth(writer, tag, depth)?;
     }
     Ok(())
 }
 
-fn write_compound_payload<W: Write>(writer: &mut W, compound: &TagCompound) -> Result<()> {
+fn write_compound_payload<W: Write>(
+    writer: &mut W,
+    compound: &TagCompound,
+    depth: usize,
+) -> Result<()> {
     for (name, value) in compound.iter() {
-        write_named_tag(writer, name, value)?;
+        write_named_tag(writer, name, value, depth)?;
     }
     writer.write_all(&[TagType::End as u8])?;
     Ok(())
@@ -394,6 +421,58 @@ mod tests {
         let bytes = tree.to_bytes().unwrap();
         let parsed = NbtTree::read_from(&mut &bytes[..]).unwrap();
         assert_eq!(parsed.to_bytes().unwrap(), bytes);
+    }
+
+    #[test]
+    fn nesting_limit_counts_lists_and_compounds_together() {
+        // Each pair is a named list containing one compound. The innermost
+        // compound holds a named empty list, so even an empty container counts.
+        let mut payload = vec![9, 0, 0, 1, 0, 0, 0, 0, 0];
+        for _ in 0..(MAX_CONTAINER_DEPTH - 2) / 2 {
+            let mut pair = vec![9, 0, 0, 10, 0, 0, 0, 1];
+            pair.append(&mut payload);
+            pair.push(0);
+            payload = pair;
+        }
+        let mut bytes = vec![10, 0, 0];
+        bytes.extend_from_slice(&payload);
+        let tree = NbtTree::read_from(&mut bytes.as_slice()).unwrap();
+        assert_eq!(tree.to_bytes().unwrap(), bytes);
+
+        let mut deeper = vec![10, 0, 0];
+        deeper.extend_from_slice(&bytes);
+        deeper.push(0);
+        assert!(matches!(
+            NbtTree::read_from(&mut deeper.as_slice()),
+            Err(NbtError::InvalidData(_))
+        ));
+        assert!(matches!(
+            read_tag_value(&mut &deeper[3..], TagType::Compound),
+            Err(NbtError::InvalidData(_))
+        ));
+
+        let mut root = TagCompound::new();
+        root.add("", Tag::Compound(tree.root.unwrap()));
+        assert!(matches!(
+            NbtTree::with_root("", root).to_bytes(),
+            Err(NbtError::InvalidData(_))
+        ));
+    }
+
+    #[test]
+    fn truncated_arrays_fail_without_allocating_the_declared_length() {
+        for ty in [
+            TagType::ByteArray,
+            TagType::ShortArray,
+            TagType::IntArray,
+            TagType::LongArray,
+        ] {
+            let length = i32::MAX.to_be_bytes();
+            assert!(matches!(
+                read_tag_value(&mut length.as_slice(), ty),
+                Err(NbtError::EndOfStream)
+            ));
+        }
     }
 
     #[test]
