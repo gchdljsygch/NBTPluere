@@ -14,6 +14,7 @@ use std::path::Path;
 use nbt_format::CompressionType;
 
 use crate::store::{detect_nbt_compression, NodeKind};
+use crate::StoreError;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FileType {
@@ -135,16 +136,29 @@ fn registered_type(path: &str) -> Option<FileType> {
 /// Explicit opens validate the entire file once, including unregistered extensions.
 /// The node retains that tree until expansion or refresh.
 pub(crate) fn open_document(path: &str) -> Option<NodeKind> {
+    open_document_result(path).ok()
+}
+
+pub(crate) fn open_document_result(path: &str) -> Result<NodeKind, StoreError> {
     match registered_type(path).unwrap_or(FileType::NbtFile) {
         FileType::NbtFile => {
-            let (nbt, compression) = nbt_format::compression::load_tree_file_auto(path).ok()?;
-            Some(NodeKind::NbtFile {
+            let (nbt, compression) =
+                nbt_format::compression::load_tree_file_auto(path).map_err(|source| {
+                    StoreError::ReadFile {
+                        path: Path::new(path).to_path_buf(),
+                        source,
+                    }
+                })?;
+            let tree = crate::tree_to_shared(&nbt)
+                .ok_or_else(|| StoreError::NoFileRoot(Path::new(path).to_path_buf()))?;
+            Ok(NodeKind::NbtFile {
                 path: Path::new(path).to_owned(),
                 compression,
-                tree: Some(crate::tree_to_shared(&nbt)?),
+                tree: Some(tree),
             })
         }
-        file_type => create_node(file_type, path),
+        file_type => create_node(file_type, path)
+            .ok_or_else(|| StoreError::NoFileRoot(Path::new(path).to_path_buf())),
     }
 }
 

@@ -256,10 +256,10 @@ fn read_list<R: Read>(reader: &mut R, depth: usize) -> Result<Tag> {
         return Err(NbtError::NegativeLength);
     }
 
-    // Substrate: a TAG_END list becomes an empty TAG_BYTE list, and the length
-    // field is ignored (no payload bytes exist for END elements).
+    // TAG_END is the on-disk representation of an empty list with no declared
+    // element type. Preserve it so an unrelated edit round-trips byte-for-byte.
     if value_type == TagType::End {
-        return Ok(Tag::List(TagList::new(TagType::Byte)));
+        return Ok(Tag::List(TagList::new(TagType::End)));
     }
 
     let mut list = TagList::new(value_type);
@@ -487,22 +487,23 @@ mod tests {
     }
 
     #[test]
-    fn end_list_becomes_empty_byte_list() {
+    fn end_list_preserves_its_declared_type_on_round_trip() {
         // root name "", then a compound containing: TAG_LIST "x" of TAG_END,
-        // length 5, then TAG_END terminator.
+        // length 0, then TAG_END terminator.
         let mut bytes: Vec<u8> = vec![10, 0, 0];
         bytes.extend_from_slice(&[9]); // TAG_LIST
         bytes.extend_from_slice(&[0, 1, b'x']);
         bytes.push(0); // TAG_END element type
-        bytes.extend_from_slice(&5i32.to_be_bytes()); // non-zero length
+        bytes.extend_from_slice(&0i32.to_be_bytes());
         bytes.push(0); // compound terminator
         let parsed = NbtTree::read_from(&mut &bytes[..]).unwrap();
         let tag = parsed.root.as_ref().unwrap().get("x").unwrap();
         let Tag::List(list) = tag else {
             panic!("not a list")
         };
-        assert_eq!(list.value_type(), TagType::Byte);
+        assert_eq!(list.value_type(), TagType::End);
         assert!(list.is_empty());
+        assert_eq!(parsed.to_bytes().unwrap(), bytes);
     }
 
     #[test]

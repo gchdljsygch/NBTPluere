@@ -3,7 +3,9 @@ use crate::output::out_line;
 use nbt_model::format::{json, snbt, Tag};
 use nbt_model::shared::{tag_to_shared, tag_type};
 use nbt_model::store::{parse_tag_text, NodeKind};
-use nbt_model::{default_tag_shared, NodeId, NodeStore, PathSegment, TagPath, TagType};
+use nbt_model::{
+    default_tag_shared, NodeId, NodeStore, PathSegment, TagPath, TagPathError, TagType,
+};
 use nbt_text::{I18n, Key};
 use std::io::Write;
 
@@ -138,9 +140,12 @@ pub(super) fn process(
 ) -> Result<(), OperationError> {
     match options.command {
         Command::Print => {
-            emit(options, &print_node(store, id, options, i18n));
-            if store.is_container_type(id) {
-                let children = store.children(id).to_vec();
+            let path = TagPath::parse(options.tag_path.as_deref().unwrap_or("$"))
+                .map_err(|error| OperationError::Message(error.to_string()))?;
+            let selected = select_tag_path_node(store, id, &path, i18n)?;
+            emit(options, &print_node(store, selected, options, i18n));
+            if store.is_container_type(selected) {
+                let children = store.children(selected).to_vec();
                 for child in children {
                     emit(
                         options,
@@ -151,7 +156,10 @@ pub(super) fn process(
             Ok(())
         }
         Command::PrintTree => {
-            print_subtree(store, id, "", true, options, i18n);
+            let path = TagPath::parse(options.tag_path.as_deref().unwrap_or("$"))
+                .map_err(|error| OperationError::Message(error.to_string()))?;
+            let selected = select_tag_path_node(store, id, &path, i18n)?;
+            print_subtree(store, selected, "", true, options, i18n);
             Ok(())
         }
         Command::SetValue => {
@@ -221,6 +229,75 @@ pub(super) fn process(
     }
 }
 
+fn select_tag_path_node(
+    store: &mut NodeStore,
+    id: NodeId,
+    path: &TagPath,
+    i18n: I18n,
+) -> Result<NodeId, OperationError> {
+    let mut selected = id;
+    for segment in &path.segments {
+        match segment {
+            PathSegment::Key(key) => {
+                store
+                    .expand(selected)
+                    .map_err(|error| OperationError::Message(error.render(i18n)))?;
+                selected = store
+                    .children(selected)
+                    .iter()
+                    .copied()
+                    .find(|child| store.node_path_name(*child) == key.as_str())
+                    .ok_or_else(|| OperationError::Message(TagPathError::NotFound.to_string()))?;
+            }
+            PathSegment::Index(index) => {
+                if store.tag_type_of(selected) != Some(TagType::List) {
+                    return Err(OperationError::Message(
+                        TagPathError::TypeMismatch.to_string(),
+                    ));
+                }
+                store
+                    .expand(selected)
+                    .map_err(|error| OperationError::Message(error.render(i18n)))?;
+                selected = store
+                    .children(selected)
+                    .get(*index)
+                    .copied()
+                    .ok_or_else(|| {
+                        OperationError::Message(TagPathError::IndexOutOfRange.to_string())
+                    })?;
+            }
+            PathSegment::IndexFromEnd(offset) => {
+                if store.tag_type_of(selected) != Some(TagType::List) {
+                    return Err(OperationError::Message(
+                        TagPathError::TypeMismatch.to_string(),
+                    ));
+                }
+                store
+                    .expand(selected)
+                    .map_err(|error| OperationError::Message(error.render(i18n)))?;
+                let index = store
+                    .children(selected)
+                    .len()
+                    .checked_sub(*offset)
+                    .ok_or_else(|| {
+                        OperationError::Message(TagPathError::IndexOutOfRange.to_string())
+                    })?;
+                selected = store
+                    .children(selected)
+                    .get(index)
+                    .copied()
+                    .ok_or_else(|| {
+                        OperationError::Message(TagPathError::IndexOutOfRange.to_string())
+                    })?;
+            }
+            PathSegment::Append => {
+                return Err(OperationError::Message(TagPathError::NotFound.to_string()));
+            }
+        }
+    }
+    Ok(selected)
+}
+
 fn apply_tag_command(
     store: &mut NodeStore,
     id: NodeId,
@@ -248,14 +325,28 @@ fn apply_tag_command(
         Command::Create => {
             let value = snbt::parse(options.values.first().ok_or(OperationError::MissingSnbt)?)
                 .map_err(|error| OperationError::Message(error.to_string()))?;
-            if matches!(path.resolve(&root_tag), Ok(Tag::List(_))) {
-                let mut append = path.clone();
-                append.segments.push(PathSegment::Append);
-                append.create(&mut root_tag, value)
+            if path.is_root() {
+                if !matches!(value, Tag::Compound(_)) {
+                    return Err(OperationError::Message(
+                        TagPathError::NotCompound.to_string(),
+                    ));
+                }
+                if !matches!(&root_tag, Tag::Compound(compound) if compound.is_empty()) {
+                    return Err(OperationError::Message(
+                        TagPathError::AlreadyExists.to_string(),
+                    ));
+                }
+                root_tag = value;
             } else {
-                path.create(&mut root_tag, value)
+                if matches!(path.resolve(&root_tag), Ok(Tag::List(_))) {
+                    let mut append = path.clone();
+                    append.segments.push(PathSegment::Append);
+                    append.create(&mut root_tag, value)
+                } else {
+                    path.create(&mut root_tag, value)
+                }
+                .map_err(|error| OperationError::Message(error.to_string()))?;
             }
-            .map_err(|error| OperationError::Message(error.to_string()))?;
         }
         Command::Merge => {
             let value = snbt::parse(options.values.first().ok_or(OperationError::MissingSnbt)?)

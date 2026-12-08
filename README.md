@@ -69,6 +69,8 @@ cargo build --release
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Inventory[+]' --create '{id:"minecraft:stone",Count:1b}'
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data' --merge '{GameRules:{doDaylightCycle:0b}}'
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.OldTag' --remove
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Inventory[-1].Count' --print
+.\target\release\nbtutil.exe --path new.dat --create '{LevelName:"New World"}'
 
 # 新增：机器 JSON、输出截断、友好错误和备份策略
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --print --machine-json
@@ -76,7 +78,7 @@ cargo build --release
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --set '20s' --backup timestamp
 ```
 
-`nbtutil` 默认保留原 NDesk 风格选项、输出文本与退出码；新增功能均为显式 opt-in。完整 CLI 参考见 [docs/cli.md](docs/cli.md)，行为一致性说明见 [docs/rust-port.md](docs/rust-port.md)。Bedrock 小端 NBT/LevelDB 当前不受支持，评估见 [docs/bedrock-nbt-assessment.md](docs/bedrock-nbt-assessment.md)。
+`nbtutil` 默认保留原 NDesk 风格选项、输出文本与退出码；新增功能均为显式 opt-in。完整 CLI 参考见 [docs/cli.md](docs/cli.md)，行为一致性说明见 [docs/rust-port.md](docs/rust-port.md)。Bedrock 小端 NBT/LevelDB 当前不受支持；可识别的 Bedrock/小端文件会被拒绝并报告原因，评估见 [docs/bedrock-nbt-assessment.md](docs/bedrock-nbt-assessment.md)。
 
 ## Windows 安装包
 

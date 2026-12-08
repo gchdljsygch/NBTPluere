@@ -46,14 +46,14 @@ cargo build --release
 
 * `-path=...`、`--path ...`、`/path:...` 等 NDesk 风格写法
 * `-print`、`-printtree`、`-types`、`-json=PATH`、`-setvalue=VALUE`、`-setlist=VALUE ...`、`-help`
-* 即使命令不适用也会先打印 `ERROR (invalid command)`，随后仍执行并打印 `ERROR (apply)`，最后打印 `OK`（原版 `ConsoleRunner` 的控制流如此）
+* 命令不适用或操作失败时只记录失败，不再继续保存或打印 `OK`；这是为避免把失败伪装成成功而做的安全性修正
 * 汇总行固定为 `Operation complete.  Nodes succeeded: N  Nodes failed: M`（两个空格）
 * Windows 控制台换行使用 CRLF，与原版 `Console.WriteLine` 一致
 * 正常路径（包括“路径错误”等提示）退出码为 0；原版 `Main` 返回 `void`，只有未捕获异常才非 0
 
 新增功能均为 opt-in，完整语法见 [`cli.md`](cli.md)：
 
-* `--tag-path` 使用独立标签路径语法（`$`、点号、引号键、列表下标、`[+]`），不改变 `--path`
+* `--tag-path` 使用独立标签路径语法（`$`、点号、引号键、正/负列表下标、`[+]`），不改变 `--path`；对 `--print`、`--printtree` 和 SNBT 编辑命令都生效
 * `--set`、`--remove`、`--create`、`--merge` 接收/操作 SNBT
 * `--machine-json` 只输出一条机器可读 JSON，并返回非零退出码表示失败
 * `--max-output` 截断人类可读标签输出；`--friendly-errors` 使用简洁错误并在失败时返回非零退出码
@@ -65,7 +65,7 @@ cargo build --release
 
 以下行为经过逐行对照实现并有测试覆盖：
 
-* **NBT 二进制格式**：tag 类型包含非标准的 `TAG_SHORT_ARRAY`(13)/`TAG_LONG_ARRAY`(12)；字符串为 UTF-8 + 有符号 16 位长度（超长字符串按 `short` 回绕，和原版一样会写出后续无法读取的文件）；`TAG_END` 列表被读成空的 `TAG_BYTE` 列表；根标签必须是 `TAG_COMPOUND`。
+* **NBT 二进制格式**：tag 类型包含非标准的 `TAG_SHORT_ARRAY`(13)/`TAG_LONG_ARRAY`(12)；字符串为 UTF-8 + 有符号 16 位长度（超长字符串按 `short` 回绕，和原版一样会写出后续无法读取的文件）；`TAG_END` 空列表保留原元素类型，避免无实质编辑时产生字节差异；根标签必须是 `TAG_COMPOUND`。
 * **.NET `Dictionary` 枚举顺序**：compound 使用插入顺序 + LIFO 空闲槽复用。重命名 = `Remove` + `Add`，可能把条目移动到更早的槽位；保存输出逐字节复刻该顺序。共享模型（`nbt-model::shared`）使用同一套槽位语义，因此 GUI 操作后的存盘顺序与 C# 版一致。
 * **字节显示/解析的不对称**：Substrate 的 `TagNodeByte` 内部是无符号 byte。树中显示为有符号（`255` → `-1`），CLI `--setvalue` 按 `byte.TryParse` 解析（0..255），而 GUI 的 Edit Value 按 `sbyte.Parse` 解析（-128..127）——三种行为均按原版实现。
 * **浮点显示**：使用 .NET Framework 的 G7/G15 格式（7/15 位有效数字、去尾零、按指数切换科学计数法），与原版 Windows 构建一致。
@@ -115,14 +115,14 @@ cargo test -p nbt-explorer # 十六进制/文本转换
 测试覆盖以下行为：
 
 * NBT 往返与二进制稳定、超长字符串回绕、`TAG_END` 列表、重复键覆盖、.NET 字典槽位复用顺序
-* gzip/zlib/deflate/未压缩读写、自动探测
+* gzip/zlib/deflate/未压缩读写、自动探测，以及可识别的 Bedrock/小端格式拒绝
 * region 头初始化、chunk 写入/读取/删除、cubic 256 字节扇区、区域文件名解析
 * 模型层新建/重命名/删除/移动/数组大小、修改标记传播、保存后重读、refresh 展开状态
 * region chunk 编辑与延迟删除
 * 搜索规则/名称-值搜索/替换添加与 `SyncTag`
-* CLI 输出文本、类型前缀、JSON 内容与不截断行为、通配符路径
+* CLI 输出文本、类型前缀、JSON 内容与不截断行为、通配符路径、标签路径打印与负索引
 * SNBT 标量/数组/列表/复合解析、独立标签路径、`set/remove/create/merge` 端到端编辑
-* 机器 JSON 结构与纯 stdout 行为、输出截断、友好错误退出码、三种备份模式与备份目录
+* 机器 JSON 结构与纯 stdout 行为、输出截断、友好错误退出码、读取错误详情、新建文件、三种备份模式与备份目录
 * 界面缩放的默认值、`settings.ini` 中 `[ui] scale` 的解析/回写/越界与非法值处理、缩放步进
 
 `crates/nbt-util/examples/make_fixture.rs` 可快速生成一个测试用 `level.dat`，`make_region.rs` 生成含三个区块的 `r.0.0.mca`：

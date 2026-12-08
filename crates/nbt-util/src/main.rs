@@ -7,8 +7,10 @@ mod operations;
 mod options;
 mod output;
 
-use nbt_model::format::{BackupPolicy, SaveOptions, Tag};
-use nbt_model::{shared_to_tag, NbtPathEnumerator, NodeId, NodeStore, TagPath};
+use nbt_model::format::{BackupPolicy, CompressionType, NbtTree, SaveOptions, Tag};
+use nbt_model::{
+    shared_to_tag, tree_to_shared, NbtPathEnumerator, NodeId, NodeKind, NodeStore, TagPath,
+};
 use nbt_text::{I18n, Key};
 use operations::{can_process, process};
 use options::{options_valid, parse_options, Command};
@@ -119,37 +121,90 @@ fn run(args: &[String]) -> i32 {
     let mut store = NodeStore::new();
     store.set_save_options(save_options);
     let enumerator = NbtPathEnumerator::new(path);
-    let targets = enumerator.enumerate(&mut store);
-    if targets.is_empty() && options.machine_json {
-        return print_machine_error("no_targets", "the path did not select any nodes", 1);
+    let (mut targets, path_errors) = enumerator.enumerate_with_errors(&mut store);
+    if targets.is_empty()
+        && path_errors.is_empty()
+        && options.command == Command::Create
+        && can_create_missing_file(path)
+    {
+        let tree = NbtTree::new();
+        let root = store.add_root(NodeKind::NbtFile {
+            path: path.into(),
+            compression: CompressionType::GZip,
+            tree: tree_to_shared(&tree),
+        });
+        targets.push(root);
     }
 
     let mut success_count = 0usize;
-    let mut fail_count = 0usize;
+    let mut fail_count = path_errors.len();
     let mut machine_success = 0usize;
-    let mut machine_fail = 0usize;
+    let mut machine_fail = path_errors.len();
     let mut results = Vec::new();
+
+    for error in path_errors {
+        let message = error.render(i18n);
+        if options.machine_json {
+            results.push(json!({"path": path, "ok": false, "error": message}));
+        } else if options.friendly_errors {
+            eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
+        } else {
+            eprintln!("{}", i18n.format(Key::CliReadError, &[&message]));
+        }
+    }
+
+    if targets.is_empty() {
+        if fail_count == 0 {
+            if options.machine_json {
+                return print_machine_error("no_targets", "the path did not select any nodes", 1);
+            }
+            if options.friendly_errors {
+                eprintln!(
+                    "{}",
+                    i18n.format(
+                        Key::CliFriendlyError,
+                        &[&"the path did not select any nodes"],
+                    )
+                );
+                return 1;
+            }
+        } else if options.friendly_errors {
+            return 1;
+        }
+    }
 
     for target in targets {
         let node_path = store.node_path(target);
-        let applicable = can_process(&store, target, &options);
-        if !applicable {
+        if !can_process(&store, target, &options) {
+            let message = i18n.text(Key::CliInvalidCommand);
             emit(
                 &options,
                 &i18n.format(Key::CliInvalidCommand, &[&node_path]),
             );
             fail_count += 1;
+            if options.machine_json {
+                machine_fail += 1;
+                results.push(json!({"path": node_path, "ok": false, "error": message}));
+            }
+            continue;
         }
 
-        let process_result = process(&mut store, target, &options, i18n);
-        let process_ok = process_result.is_ok();
-        if let Err(error) = &process_result {
+        if let Err(error) = process(&mut store, target, &options, i18n) {
             emit(&options, &i18n.format(Key::CliApply, &[&node_path]));
             if options.friendly_errors {
                 let detail = format!("{node_path}: {}", error.render(i18n));
                 eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&detail]));
             }
             fail_count += 1;
+            if options.machine_json {
+                machine_fail += 1;
+                results.push(json!({
+                    "path": node_path,
+                    "ok": false,
+                    "error": error.render(i18n),
+                }));
+            }
+            continue;
         }
 
         let root = root_of(&store, target);
@@ -168,24 +223,10 @@ fn run(args: &[String]) -> i32 {
 
         emit(&options, &i18n.format(Key::CliOk, &[&node_path]));
         success_count += 1;
-
         if options.machine_json {
-            let ok = applicable && process_ok;
-            if ok {
-                machine_success += 1;
-            } else {
-                machine_fail += 1;
-            }
-            let mut result = json!({"path": node_path, "ok": ok});
-            if ok {
-                add_machine_value(&mut result, &store, target, &tag_path, &options);
-            } else {
-                let message = process_result
-                    .err()
-                    .map(|error| error.render(i18n))
-                    .unwrap_or_else(|| "invalid command".into());
-                result["error"] = json!(message);
-            }
+            machine_success += 1;
+            let mut result = json!({"path": node_path, "ok": true});
+            add_machine_value(&mut result, &store, target, &tag_path, &options);
             results.push(result);
         }
     }
@@ -323,6 +364,13 @@ fn print_machine_error(code: &str, message: &str, exit_code: i32) -> i32 {
         .to_string(),
     );
     exit_code
+}
+
+fn can_create_missing_file(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['*', '?'])
+        && !path.ends_with(['/', '\\'])
+        && !std::path::Path::new(path).exists()
 }
 
 fn root_of(store: &NodeStore, mut id: NodeId) -> NodeId {

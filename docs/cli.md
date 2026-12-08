@@ -5,7 +5,7 @@
 ## 文件路径与标签路径
 
 - `--path`（兼容 `-path`、`/path:`）：选择文件、目录、region chunk 或现有标签节点，语义保持不变。
-- `--tag-path`（别名 `--tagpath`）：只解析 NBT 标签路径，默认是 `$`。
+- `--tag-path`（别名 `--tagpath`）：只解析 NBT 标签路径，默认是 `$`；对 `--print`、`--printtree` 和 SNBT 编辑命令都生效。
 
 标签路径语法：
 
@@ -15,10 +15,11 @@
 | `$.Player.Health` | 逐级选择 compound 成员 |
 | `$["a.b"]` 或 `$['a.b']` | 选择包含点号等字符的键 |
 | `$.Inventory[0]` | 选择列表元素 |
+| `$.Inventory[-1]` | 从列表末尾选择元素 |
 | `$.Inventory[+]` | 向列表追加，仅用于 `create` |
 | `Player.Health` | 可省略 `$` 的简写 |
 
-标签路径不参与文件系统通配符解析，也不会改变 `--path` 的 `/`、`\`、`*`、`**` 行为。
+标签路径不参与文件系统通配符解析，也不会改变 `--path` 的 `/`、`\`、`*`、`**` 行为。路径不存在时命令会失败，不会静默回退到根节点。
 
 ## SNBT 编辑命令
 
@@ -39,6 +40,9 @@ nbtutil --path level.dat --tag-path '$.Data' --merge '{Player:{Health:20s},GameR
 
 # 删除标签；根 `$` 不可删除
 nbtutil --path level.dat --tag-path '$.Data.Player.OldTag' --remove
+
+# 文件不存在时，用 --create 创建新的 gzip NBT 文件
+nbtutil --path new.dat --create '{LevelName:"New World"}'
 ```
 
 SNBT 支持：
@@ -68,7 +72,7 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Health' --print --machine-jso
 - 标准输出只包含一条 JSON；人类可读的进度、`OK` 和汇总不会输出。
 - `results[].type` 显式说明 NBT 类型；`byte` 和字节数组按有符号数值输出。
 - 非有限浮点数输出为字符串，避免生成非法 JSON。
-- 参数、标签路径或操作失败时返回 `{"ok":false,...}`，进程退出码非零。
+- 参数、标签路径、读取或操作失败时返回 `{"ok":false,...}`，进程退出码非零；读取失败会在 `results[].error` 中保留具体原因。
 - `--json-machine` 是 `--machine-json` 的别名。
 
 ## 输出与错误策略
@@ -82,6 +86,8 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Health' --set 'bad' --friendl
 ```
 
 `--max-output 0` 表示不截断。截断按 Unicode 字符计数，不影响文件内容。
+
+`--friendly-errors` 和 `--machine-json` 会把文件不存在、路径未匹配、NBT 读取失败和标签路径不存在都视为失败并返回非零退出码。旧兼容模式仍保留“业务失败但退出码为 0”的行为。
 
 ## 备份策略
 
@@ -101,9 +107,9 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Health' --set 'bad' --friendl
 | 退出码 | 含义 |
 |---|---|
 | `0` | 成功；或旧兼容模式下仅出现业务失败 |
-| `1` | 机器模式/友好错误模式下的参数或操作失败 |
+| `1` | 机器模式/友好错误模式下的参数、读取或操作失败 |
 | `2` | 选项解析、标签路径或保存失败 |
 
 ## Bedrock
 
-当前版本不支持 Bedrock 小端 NBT 或 LevelDB 世界存档。原因、改造范围和实施建议见 [Bedrock 小端 NBT 支持评估](bedrock-nbt-assessment.md)。
+当前版本不支持 Bedrock 小端 NBT 或 LevelDB 世界存档。自动探测会拒绝可识别的 Bedrock `level.dat` 头部和原始小端 NBT，并在读取失败时返回具体原因，避免把文件按大端解析后写坏。由于空名称、全零数值等文件在两种字节序下可能完全同构，自动探测不能保证识别所有小端样本；处理此类文件前应先用其他工具确认格式。原因、改造范围和实施建议见 [Bedrock 小端 NBT 支持评估](bedrock-nbt-assessment.md)。

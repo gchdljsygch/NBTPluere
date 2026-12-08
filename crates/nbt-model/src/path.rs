@@ -5,7 +5,9 @@
 
 use std::path::Path;
 
+use crate::registry;
 use crate::store::{NodeId, NodeKind, NodeStore};
+use crate::StoreError;
 
 pub struct NbtPathEnumerator {
     path_root: String,
@@ -40,14 +42,39 @@ impl NbtPathEnumerator {
         &self.path_parts
     }
 
-    /// Enumerates the target nodes.  Nodes stay allocated in `store`.
+    /// Enumerates the target nodes. Nodes stay allocated in `store`.
     pub fn enumerate(&self, store: &mut NodeStore) -> Vec<NodeId> {
+        self.enumerate_with_errors(store).0
+    }
+
+    /// Enumerates targets while retaining read/expansion failures for callers
+    /// that need to distinguish a missing path from an invalid NBT file.
+    pub fn enumerate_with_errors(&self, store: &mut NodeStore) -> (Vec<NodeId>, Vec<StoreError>) {
+        let mut results = Vec::new();
+        let mut errors = Vec::new();
+        if self
+            .path_parts
+            .iter()
+            .all(|part| part != "*" && part != "**")
+        {
+            let mut path = std::path::PathBuf::from(&self.path_root);
+            for part in &self.path_parts {
+                path.push(part);
+            }
+            if path.is_file() {
+                match registry::open_document_result(&path.to_string_lossy()) {
+                    Ok(kind) => results.push(store.add_root(kind)),
+                    Err(error) => errors.push(error),
+                }
+                return (results, errors);
+            }
+        }
+
         let root = store.add_root(NodeKind::Directory {
             path: Path::new(&self.path_root).to_path_buf(),
         });
-        let mut results = Vec::new();
-        self.enumerate_nodes(store, root, &self.path_parts, &mut results);
-        results
+        self.enumerate_nodes(store, root, &self.path_parts, &mut results, &mut errors);
+        (results, errors)
     }
 
     fn enumerate_nodes(
@@ -56,8 +83,10 @@ impl NbtPathEnumerator {
         container: NodeId,
         next_levels: &[String],
         results: &mut Vec<NodeId>,
+        errors: &mut Vec<StoreError>,
     ) {
-        if store.expand(container).is_err() {
+        if let Err(error) = store.expand(container) {
+            errors.push(error);
             return;
         }
         if next_levels.is_empty() {
@@ -74,17 +103,17 @@ impl NbtPathEnumerator {
 
         if part == "*" {
             for child in children {
-                self.enumerate_nodes(store, child, remaining, results);
+                self.enumerate_nodes(store, child, remaining, results, errors);
             }
         } else if part == "**" {
             for child in children {
-                self.enumerate_nodes(store, child, remaining, results);
-                self.enumerate_nodes(store, child, next_levels, results);
+                self.enumerate_nodes(store, child, remaining, results, errors);
+                self.enumerate_nodes(store, child, next_levels, results, errors);
             }
         } else {
             for child in children {
                 if store.node_path_name(child) == *part {
-                    self.enumerate_nodes(store, child, remaining, results);
+                    self.enumerate_nodes(store, child, remaining, results, errors);
                 }
             }
         }

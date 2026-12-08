@@ -669,3 +669,234 @@ fn backup_default_never_timestamp_and_directory_modes() {
     assert_eq!(std::fs::read(backups[0].path()).unwrap(), original);
     assert!(!dir.path().join("test.dat.bak").exists());
 }
+
+#[test]
+fn tag_path_print_and_printtree_select_the_requested_tag() {
+    let dir = TempDir::new("tag-path-print");
+    write_fixture(&dir, "test.dat", CompressionType::GZip);
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Name",
+            "--print",
+            "--types",
+        ],
+    );
+    let text = stdout(&output);
+    assert!(output.status.success(), "{output:?}");
+    assert!(text.contains("<T> Name: Steve"), "output: {text}");
+    assert!(!text.contains("LevelName"), "output: {text}");
+    assert!(!text.contains("<N>"), "output: {text}");
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Name",
+            "--printtree",
+        ],
+    );
+    let text = stdout(&output);
+    assert!(
+        text.lines().next() == Some(" + Name: Steve"),
+        "output: {text}"
+    );
+    assert!(!text.contains("LevelName"), "output: {text}");
+}
+
+#[test]
+fn missing_tag_path_print_fails_instead_of_printing_the_root() {
+    let dir = TempDir::new("tag-path-missing");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let before = std::fs::read(&path).unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Nope",
+            "--print",
+            "--machine-json",
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["summary"]["failed"], 1);
+    assert!(value["results"][0]["error"].is_string());
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn friendly_errors_fail_when_no_path_matches() {
+    let dir = TempDir::new("friendly-no-target");
+    let output = run(
+        dir.path(),
+        &["--path", "missing.dat", "--print", "--friendly-errors"],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        stderr(&output).contains("did not select any nodes"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn zlib_files_are_auto_detected_and_keep_their_compression() {
+    let dir = TempDir::new("zlib-auto");
+    let path = write_fixture(&dir, "test.dat", CompressionType::Zlib);
+    let output = run(dir.path(), &["--path", "test.dat", "--print"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout(&output).contains("Nodes succeeded: 1"), "{output:?}");
+
+    let output = run(
+        dir.path(),
+        &["--path", "test.dat/Level/Health", "--setvalue", "15"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let (tree, compression) = nbt_format::compression::load_tree_file_auto(path).unwrap();
+    assert_eq!(compression, CompressionType::Zlib);
+    assert_eq!(
+        tree.root.unwrap().get("Level").and_then(|level| {
+            let Tag::Compound(level) = level else {
+                return None;
+            };
+            level.get("Health").cloned()
+        }),
+        Some(Tag::Short(15))
+    );
+}
+
+#[test]
+fn negative_tag_path_indices_select_the_last_list_element() {
+    let dir = TempDir::new("negative-index");
+    write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Nums[-1]",
+            "--print",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["results"][0]["type"], "int");
+    assert_eq!(value["results"][0]["value"], 2);
+}
+
+#[test]
+fn no_op_edit_preserves_empty_end_list_bytes() {
+    let dir = TempDir::new("empty-end-list");
+    let mut root = TagCompound::new();
+    root.add("empty", Tag::List(TagList::new(TagType::End)));
+    root.add("x", Tag::Int(42));
+    let tree = NbtTree::with_root("", root);
+    let path = dir.path().join("raw.nbt");
+    save_tree_file(&path, CompressionType::None, &tree).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "raw.nbt",
+            "--tag-path",
+            "$.x",
+            "--set",
+            "42",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn create_command_creates_a_missing_nbt_file() {
+    let dir = TempDir::new("create-file");
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "new.dat",
+            "--create",
+            "{LevelName:\"New World\"}",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["command"], "create");
+    assert_eq!(value["results"][0]["type"], "compound");
+
+    let (tree, compression) =
+        nbt_format::compression::load_tree_file_auto(dir.path().join("new.dat")).unwrap();
+    assert_eq!(compression, CompressionType::GZip);
+    assert_eq!(
+        tree.root.unwrap().get("LevelName"),
+        Some(&Tag::String("New World".into()))
+    );
+}
+
+#[test]
+fn recognizable_little_endian_nbt_is_rejected_without_writing() {
+    let dir = TempDir::new("little-endian-safety");
+    let bytes = [10, 0, 0, 3, 1, 0, b'x', 42, 0, 0, 0, 0];
+    let path = dir.path().join("little.nbt");
+    std::fs::write(&path, bytes).unwrap();
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "little.nbt",
+            "--tag-path",
+            "$.x",
+            "--set",
+            "43",
+            "--machine-json",
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert!(value["results"][0]["error"]
+        .as_str()
+        .unwrap()
+        .contains("little-endian NBT"));
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn quoted_root_keys_work_with_tag_path_print() {
+    let dir = TempDir::new("quoted-root-key");
+    let mut root = TagCompound::new();
+    root.add("weird.key", Tag::String("ok".into()));
+    let path = dir.path().join("quoted.nbt");
+    save_tree_file(&path, CompressionType::None, &NbtTree::with_root("", root)).unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "quoted.nbt",
+            "--tag-path",
+            "$[\"weird.key\"]",
+            "--print",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["results"][0]["value"], "ok");
+}

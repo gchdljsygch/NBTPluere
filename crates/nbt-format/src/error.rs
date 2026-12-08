@@ -45,6 +45,7 @@ pub enum NbtError {
     NegativeLength,
     InvalidType(u8),
     NoRoot,
+    UnsupportedFormat(&'static str),
     Compression {
         codec: CompressionType,
         source: io::Error,
@@ -66,6 +67,7 @@ impl NbtError {
             Self::NegativeLength => i18n.text(Key::NegativeLength).into(),
             Self::InvalidType(t) => i18n.format(Key::InvalidType, &[t]),
             Self::NoRoot => i18n.text(Key::NoRoot).into(),
+            Self::UnsupportedFormat(format) => i18n.format(Key::UnsupportedFormat, &[format]),
             Self::Compression { codec, source } => i18n.format(
                 Key::Decompress,
                 &[

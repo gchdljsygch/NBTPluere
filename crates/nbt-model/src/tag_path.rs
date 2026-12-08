@@ -12,6 +12,7 @@ use std::fmt;
 pub enum PathSegment {
     Key(String),
     Index(usize),
+    IndexFromEnd(usize),
     Append,
 }
 
@@ -93,6 +94,18 @@ impl TagPath {
                         PathSegment::Append
                     }
                     Some('"') | Some('\'') => PathSegment::Key(parser.parse_string()?),
+                    Some('-') => {
+                        parser.bump();
+                        if !parser.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                            return Err(TagPathError::ExpectedKey);
+                        }
+                        let index = parser.parse_index()?;
+                        if index == 0 {
+                            PathSegment::Index(0)
+                        } else {
+                            PathSegment::IndexFromEnd(index)
+                        }
+                    }
                     Some(ch) if ch.is_ascii_digit() => PathSegment::Index(parser.parse_index()?),
                     _ => return Err(TagPathError::ExpectedKey),
                 };
@@ -124,12 +137,15 @@ impl TagPath {
                 (Tag::Compound(compound), PathSegment::Key(key)) => {
                     compound.get(key).ok_or(TagPathError::NotFound)?
                 }
-                (Tag::List(list), PathSegment::Index(index)) => {
-                    list.get(*index).ok_or(TagPathError::IndexOutOfRange)?
+                (
+                    Tag::List(list),
+                    segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+                ) => {
+                    let index = resolve_list_index(list.len(), segment)?;
+                    list.get(index).ok_or(TagPathError::IndexOutOfRange)?
                 }
-                (Tag::Compound(_), PathSegment::Index(_)) | (Tag::List(_), PathSegment::Key(_)) => {
-                    return Err(TagPathError::TypeMismatch)
-                }
+                (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_))
+                | (Tag::List(_), PathSegment::Key(_)) => return Err(TagPathError::TypeMismatch),
                 (_, PathSegment::Append) => return Err(TagPathError::NotFound),
                 _ => return Err(TagPathError::NotContainer),
             };
@@ -149,15 +165,17 @@ impl TagPath {
                 compound.set(key.clone(), value);
                 Ok(())
             }
-            (Tag::List(list), PathSegment::Index(index)) => {
-                let slot = list.get_mut(*index).ok_or(TagPathError::IndexOutOfRange)?;
+            (Tag::List(list), segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_))) => {
+                let index = resolve_list_index(list.len(), segment)?;
+                let slot = list.get_mut(index).ok_or(TagPathError::IndexOutOfRange)?;
                 if slot.tag_type() != value.tag_type() {
                     return Err(TagPathError::TypeMismatch);
                 }
                 *slot = value;
                 Ok(())
             }
-            (Tag::List(_), PathSegment::Key(_)) | (Tag::Compound(_), PathSegment::Index(_)) => {
+            (Tag::List(_), PathSegment::Key(_))
+            | (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_)) => {
                 Err(TagPathError::TypeMismatch)
             }
             (_, PathSegment::Append) => Err(TagPathError::NotFound),
@@ -175,10 +193,12 @@ impl TagPath {
             (Tag::Compound(compound), PathSegment::Key(key)) => {
                 compound.remove_value(key).ok_or(TagPathError::NotFound)
             }
-            (Tag::List(list), PathSegment::Index(index)) => {
-                list.remove_at(*index).ok_or(TagPathError::IndexOutOfRange)
+            (Tag::List(list), segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_))) => {
+                let index = resolve_list_index(list.len(), segment)?;
+                list.remove_at(index).ok_or(TagPathError::IndexOutOfRange)
             }
-            (Tag::List(_), PathSegment::Key(_)) | (Tag::Compound(_), PathSegment::Index(_)) => {
+            (Tag::List(_), PathSegment::Key(_))
+            | (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_)) => {
                 Err(TagPathError::TypeMismatch)
             }
             (_, PathSegment::Append) => Err(TagPathError::NotFound),
@@ -199,9 +219,17 @@ impl TagPath {
                 Ok(())
             }
             (Tag::List(list), PathSegment::Append) => append(list, value),
-            (Tag::List(list), PathSegment::Index(index)) => {
-                if !list.insert(*index, value) {
-                    return Err(if *index > list.len() {
+            (Tag::List(list), segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_))) => {
+                let index = match segment {
+                    PathSegment::Index(index) => *index,
+                    PathSegment::IndexFromEnd(offset) => list
+                        .len()
+                        .checked_sub(*offset)
+                        .ok_or(TagPathError::IndexOutOfRange)?,
+                    _ => unreachable!(),
+                };
+                if !list.insert(index, value) {
+                    return Err(if index > list.len() {
                         TagPathError::IndexOutOfRange
                     } else {
                         TagPathError::TypeMismatch
@@ -209,7 +237,8 @@ impl TagPath {
                 }
                 Ok(())
             }
-            (Tag::List(_), PathSegment::Key(_)) | (Tag::Compound(_), PathSegment::Index(_)) => {
+            (Tag::List(_), PathSegment::Key(_))
+            | (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_)) => {
                 Err(TagPathError::TypeMismatch)
             }
             (_, PathSegment::Append) => Err(TagPathError::NotList),
@@ -246,17 +275,31 @@ impl TagPath {
                 (Tag::Compound(compound), PathSegment::Key(key)) => {
                     compound.get_mut(key).ok_or(TagPathError::NotFound)?
                 }
-                (Tag::List(list), PathSegment::Index(index)) => {
-                    list.get_mut(*index).ok_or(TagPathError::IndexOutOfRange)?
+                (
+                    Tag::List(list),
+                    segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+                ) => {
+                    let index = resolve_list_index(list.len(), segment)?;
+                    list.get_mut(index).ok_or(TagPathError::IndexOutOfRange)?
                 }
-                (Tag::Compound(_), PathSegment::Index(_)) | (Tag::List(_), PathSegment::Key(_)) => {
-                    return Err(TagPathError::TypeMismatch)
-                }
+                (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_))
+                | (Tag::List(_), PathSegment::Key(_)) => return Err(TagPathError::TypeMismatch),
                 (_, PathSegment::Append) => return Err(TagPathError::NotFound),
                 _ => return Err(TagPathError::NotContainer),
             };
         }
         Ok(current)
+    }
+}
+
+fn resolve_list_index(len: usize, segment: &PathSegment) -> Result<usize, TagPathError> {
+    match segment {
+        PathSegment::Index(index) => Ok(*index),
+        PathSegment::IndexFromEnd(offset) => len
+            .checked_sub(*offset)
+            .filter(|index| *index < len)
+            .ok_or(TagPathError::IndexOutOfRange),
+        _ => unreachable!("only list index segments are resolved here"),
     }
 }
 
@@ -427,6 +470,26 @@ mod tests {
                 .unwrap(),
             &Tag::Int(10)
         );
+    }
+
+    #[test]
+    fn negative_indices_select_from_the_end() {
+        let mut root = Tag::Compound(TagCompound::new());
+        let mut list = TagList::new(TagType::Int);
+        for value in [1, 2, 3] {
+            list.add(Tag::Int(value));
+        }
+        if let Tag::Compound(compound) = &mut root {
+            compound.add("Items", Tag::List(list));
+        }
+        let last = TagPath::parse("$.Items[-1]").unwrap();
+        assert_eq!(last.resolve(&root).unwrap(), &Tag::Int(3));
+        last.replace(&mut root, Tag::Int(9)).unwrap();
+        assert_eq!(last.resolve(&root).unwrap(), &Tag::Int(9));
+        assert!(TagPath::parse("$.Items[-4]")
+            .unwrap()
+            .resolve(&root)
+            .is_err());
     }
 
     #[test]

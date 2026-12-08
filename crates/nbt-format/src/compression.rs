@@ -129,23 +129,125 @@ pub fn save_tree_file_with_options(
     })
 }
 
-/// Inspect only the root type (and gzip header for compressed input).
+/// Inspect the compression wrapper and root type without parsing the payload.
 pub fn probe_tree_file(path: &Path) -> Result<CompressionType> {
     use std::io::BufRead;
-    let mut input = BufReader::new(File::open(path)?);
+    let mut input = BufReader::with_capacity(64 * 1024, File::open(path)?);
+    let file_len = input.get_ref().metadata()?.len();
     let header = input.fill_buf()?;
     let compound = crate::TagType::Compound as u8;
+    if looks_like_bedrock_level_dat(header, file_len) {
+        return Err(NbtError::UnsupportedFormat("Bedrock level.dat"));
+    }
     if header.starts_with(&[compound]) {
+        if looks_like_little_endian_nbt(header, file_len) {
+            return Err(NbtError::UnsupportedFormat("little-endian NBT"));
+        }
         return Ok(CompressionType::None);
     }
     if header.starts_with(&[0x1f, 0x8b]) {
-        let mut root = [0];
-        GzDecoder::new(input).read_exact(&mut root)?;
-        if root == [compound] {
-            return Ok(CompressionType::GZip);
-        }
+        return if has_compound_root(GzDecoder::new(input))? {
+            Ok(CompressionType::GZip)
+        } else {
+            Err(NbtError::NoRoot)
+        };
+    }
+    if is_zlib_header(header) {
+        return if has_compound_root(ZlibDecoder::new(input))? {
+            Ok(CompressionType::Zlib)
+        } else {
+            Err(NbtError::NoRoot)
+        };
+    }
+    // Raw deflate has no magic bytes. It is the final deterministic fallback;
+    // malformed input still fails closed instead of being treated as raw NBT.
+    if has_compound_root(DeflateDecoder::new(input))? {
+        return Ok(CompressionType::Deflate);
     }
     Err(NbtError::NoRoot)
+}
+
+fn has_compound_root(mut decoder: impl Read) -> Result<bool> {
+    let mut root = [0u8; 1];
+    match decoder.read_exact(&mut root) {
+        Ok(()) => Ok(root[0] == crate::TagType::Compound as u8),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn is_zlib_header(header: &[u8]) -> bool {
+    header.len() >= 2
+        && header[0] & 0x0f == 8
+        && header[0] >> 4 <= 7
+        && ((u16::from(header[0]) << 8) | u16::from(header[1])) % 31 == 0
+}
+
+fn looks_like_bedrock_level_dat(header: &[u8], file_len: u64) -> bool {
+    header.len() >= 9
+        && header[8] == crate::TagType::Compound as u8
+        && u32::from_le_bytes(header[4..8].try_into().expect("four bytes")) as u64 == file_len - 8
+}
+
+fn looks_like_little_endian_nbt(header: &[u8], file_len: u64) -> bool {
+    if header.len() < 3 || header[0] != crate::TagType::Compound as u8 {
+        return false;
+    }
+    let remaining = file_len.saturating_sub(3) as usize;
+    let root_name_be = u16::from_be_bytes([header[1], header[2]]) as usize;
+    let root_name_le = u16::from_le_bytes([header[1], header[2]]) as usize;
+    let root_be_bytes = header.get(3..3 + root_name_be);
+    let root_le_bytes = header.get(3..3 + root_name_le);
+
+    if root_name_be > remaining {
+        return root_le_bytes.is_some_and(is_plausible_name);
+    }
+    if root_name_le > remaining {
+        return false;
+    }
+    if let (Some(root_be), Some(root_le)) = (root_be_bytes, root_le_bytes) {
+        let root_be_ok = is_plausible_name(root_be);
+        let root_le_ok = is_plausible_name(root_le);
+        if root_le_ok && !root_be_ok {
+            return true;
+        }
+        if !root_be_ok || !root_le_ok || root_name_be == remaining {
+            return false;
+        }
+    }
+
+    // The root name is plausible in big-endian, so inspect the first named
+    // child. A swapped key length is a strong signal for raw little-endian NBT.
+    let child_type_offset = 3 + root_name_be;
+    let Some(&child_type) = header.get(child_type_offset) else {
+        return false;
+    };
+    if !(1..=crate::tag::MAX_TAG_TYPE).contains(&child_type) {
+        return false;
+    }
+    let key_offset = child_type_offset + 1;
+    if header.len() < key_offset + 2 {
+        return false;
+    }
+    let key_remaining = file_len.saturating_sub(key_offset as u64 + 2) as usize;
+    let key_be = u16::from_be_bytes([header[key_offset], header[key_offset + 1]]) as usize;
+    let key_le = u16::from_le_bytes([header[key_offset], header[key_offset + 1]]) as usize;
+    let key_be_bytes = header.get(key_offset + 2..key_offset + 2 + key_be);
+    let key_le_bytes = header.get(key_offset + 2..key_offset + 2 + key_le);
+    if key_be > key_remaining {
+        return key_le_bytes.is_some_and(is_plausible_name);
+    }
+    if key_le > key_remaining {
+        return false;
+    }
+    match (key_be_bytes, key_le_bytes) {
+        (Some(key_be), Some(key_le)) => is_plausible_name(key_le) && !is_plausible_name(key_be),
+        _ => false,
+    }
+}
+
+fn is_plausible_name(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|name| !name.chars().any(char::is_control))
 }
 
 pub fn load_tree_file_auto(path: impl AsRef<Path>) -> Result<(NbtTree, CompressionType)> {
@@ -197,13 +299,61 @@ mod tests {
     }
 
     #[test]
-    fn auto_falls_back_to_uncompressed() {
-        let path = temp_file("auto");
-        save_tree_file(&path, CompressionType::None, &sample()).unwrap();
-        let (tree, compression) = load_tree_file_auto(&path).unwrap();
-        assert_eq!(compression, CompressionType::None);
-        assert_eq!(tree, sample());
-        let _ = std::fs::remove_file(path);
+    fn auto_detects_every_supported_compression_type() {
+        for expected in [
+            CompressionType::None,
+            CompressionType::GZip,
+            CompressionType::Zlib,
+            CompressionType::Deflate,
+        ] {
+            let path = temp_file("auto");
+            save_tree_file(&path, expected, &sample()).unwrap();
+            let (tree, compression) = load_tree_file_auto(&path).unwrap();
+            assert_eq!(compression, expected);
+            assert_eq!(tree, sample());
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn auto_rejects_recognizable_unsupported_formats() {
+        let bedrock = temp_file("bedrock");
+        let payload = sample().to_bytes().unwrap();
+        let mut bytes = 4i32.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+        std::fs::write(&bedrock, bytes).unwrap();
+        assert!(matches!(
+            probe_tree_file(&bedrock),
+            Err(NbtError::UnsupportedFormat("Bedrock level.dat"))
+        ));
+        let _ = std::fs::remove_file(bedrock);
+
+        let little_endian = temp_file("little-endian");
+        std::fs::write(&little_endian, [10, 0, 0, 3, 1, 0, b'x', 42, 0, 0, 0, 0]).unwrap();
+        assert!(matches!(
+            probe_tree_file(&little_endian),
+            Err(NbtError::UnsupportedFormat("little-endian NBT"))
+        ));
+        let _ = std::fs::remove_file(little_endian);
+
+        // A swapped root-name length can still fit inside a large file. The
+        // little-endian name is valid UTF-8 while the big-endian interpretation
+        // consumes binary payload as the name, so this must also be rejected.
+        let large_little_endian = temp_file("large-little-endian");
+        let mut bytes = vec![10, 4, 0];
+        bytes.extend_from_slice(b"root");
+        bytes.extend_from_slice(&[3, 4, 0]);
+        bytes.extend_from_slice(b"name");
+        bytes.extend_from_slice(&42i32.to_le_bytes());
+        bytes.push(0);
+        bytes.resize(1100, 0);
+        std::fs::write(&large_little_endian, bytes).unwrap();
+        assert!(matches!(
+            probe_tree_file(&large_little_endian),
+            Err(NbtError::UnsupportedFormat("little-endian NBT"))
+        ));
+        let _ = std::fs::remove_file(large_little_endian);
     }
 
     #[test]
