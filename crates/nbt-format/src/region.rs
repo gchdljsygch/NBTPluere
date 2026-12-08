@@ -130,9 +130,18 @@ impl RegionFile {
     /// Apply a whole editor save to a private copy, then switch all users of
     /// this region to the committed file handle and its new sector tables.
     pub fn edit_atomically(&mut self, edit: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        self.edit_atomically_with_options(edit, crate::SaveOptions::default())
+    }
+
+    /// Apply a whole editor save with an explicit backup policy.
+    pub fn edit_atomically_with_options(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<()>,
+        options: crate::SaveOptions,
+    ) -> Result<()> {
         let path = self.path.clone();
         self.file_mut()?;
-        let staged = crate::atomic_save::replace(&path, |file| {
+        let staged = crate::atomic_save::replace_with_options(&path, options, |file| {
             std::io::copy(&mut File::open(&path)?, file)?;
             let mut region = Self::from_file(
                 path.clone(),
@@ -758,6 +767,30 @@ mod tests {
                 .unwrap(),
         );
         assert!(ts > 0);
+    }
+
+    #[test]
+    fn region_save_honors_backup_policy() {
+        let dir = TempDir::new("region-backup-policy");
+        let path = dir.file("r.0.0.mca");
+        {
+            let mut region = RegionFile::open(&path).unwrap();
+            region.write_chunk(0, 0, b"old").unwrap();
+        }
+        let mut region = RegionFile::open(&path).unwrap();
+        region
+            .edit_atomically_with_options(
+                |staged| staged.write_chunk(0, 0, b"new"),
+                crate::SaveOptions {
+                    backup: crate::BackupPolicy::Never,
+                    backup_dir: None,
+                },
+            )
+            .unwrap();
+        drop(region);
+        assert!(!dir.file("r.0.0.mca.bak").exists());
+        let mut region = RegionFile::open(&path).unwrap();
+        assert_eq!(region.get_chunk_data(0, 0).unwrap().unwrap(), b"new");
     }
 
     #[test]

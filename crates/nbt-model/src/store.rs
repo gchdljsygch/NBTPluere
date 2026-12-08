@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use nbt_format::numfmt::{parse_f32, parse_f64, parse_i16, parse_i32, parse_i64, parse_u8};
 use nbt_format::{
-    load_tree_file, save_tree_file, CompressionType, NbtTree, RegionFile, RegionKey, Tag, TagType,
+    load_tree_file, save_tree_file_with_options, CompressionType, NbtTree, RegionFile, RegionKey,
+    SaveOptions, Tag, TagType,
 };
 
 use crate::registry;
@@ -154,6 +155,7 @@ pub struct NodeStore {
     roots: Vec<NodeId>,
     virtual_root_display: String,
     pending_errors: std::collections::VecDeque<StoreError>,
+    save_options: SaveOptions,
 }
 
 pub struct ExpandSet(pub std::collections::HashMap<String, ExpandSet>);
@@ -173,7 +175,12 @@ impl NodeStore {
             roots: Vec::new(),
             virtual_root_display: String::new(),
             pending_errors: Default::default(),
+            save_options: SaveOptions::default(),
         }
+    }
+
+    pub fn set_save_options(&mut self, options: SaveOptions) {
+        self.save_options = options;
     }
 
     // ------------------------------------------------------------------
@@ -840,6 +847,7 @@ impl NodeStore {
         if !self.is_modified(id) {
             return Ok(());
         }
+        let save_options = self.save_options.clone();
         match self.kind(id) {
             NodeKind::Directory { .. } => {
                 for child in self.children(id).to_vec() {
@@ -851,11 +859,15 @@ impl NodeStore {
                 compression,
                 tree: Some(tree),
             } => {
-                save_tree_file(path, *compression, &tree_from_shared(tree)).map_err(|error| {
-                    StoreError::Save {
-                        path: path.clone(),
-                        source: error,
-                    }
+                save_tree_file_with_options(
+                    path,
+                    *compression,
+                    &tree_from_shared(tree),
+                    save_options,
+                )
+                .map_err(|error| StoreError::Save {
+                    path: path.clone(),
+                    source: error,
                 })?;
             }
             NodeKind::RegionFile {
@@ -870,29 +882,32 @@ impl NodeStore {
             } => {
                 region
                     .borrow_mut()
-                    .edit_atomically(|staged| {
-                        for &child in self.children(id) {
-                            if self.is_modified(child) {
-                                if let NodeKind::RegionChunk {
-                                    x,
-                                    z,
-                                    tree: Some(tree),
-                                    ..
-                                } = self.kind(child)
-                                {
-                                    staged.write_chunk(
-                                        *x,
-                                        *z,
-                                        &tree_from_shared(tree).to_bytes()?,
-                                    )?;
+                    .edit_atomically_with_options(
+                        |staged| {
+                            for &child in self.children(id) {
+                                if self.is_modified(child) {
+                                    if let NodeKind::RegionChunk {
+                                        x,
+                                        z,
+                                        tree: Some(tree),
+                                        ..
+                                    } = self.kind(child)
+                                    {
+                                        staged.write_chunk(
+                                            *x,
+                                            *z,
+                                            &tree_from_shared(tree).to_bytes()?,
+                                        )?;
+                                    }
                                 }
                             }
-                        }
-                        for key in delete_queue {
-                            staged.delete_chunk(key.x, key.z)?;
-                        }
-                        Ok(())
-                    })
+                            for key in delete_queue {
+                                staged.delete_chunk(key.x, key.z)?;
+                            }
+                            Ok(())
+                        },
+                        save_options,
+                    )
                     .map_err(|e| StoreError::Save {
                         path: path.clone(),
                         source: e,
@@ -1727,6 +1742,78 @@ impl NodeStore {
 
     pub fn tag_node_of(&self, id: NodeId) -> Option<SharedTag> {
         self.tag_of(id)
+    }
+
+    /// The tag addressed as `$` for CLI operations: a selected tag itself, or
+    /// the compound root of a file/region chunk.
+    pub fn document_root_tag(&self, id: NodeId) -> Option<SharedTag> {
+        match self.kind(id) {
+            NodeKind::Tag { .. } => self.tag_of(id),
+            NodeKind::NbtFile { tree, .. } | NodeKind::RegionChunk { tree, .. } => {
+                tree.as_ref().map(|tree| tree.root.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Replace a CLI-selected root while preserving shared identity and
+    /// reconciling any expanded child nodes. NBT document roots must remain
+    /// compounds, and list elements must retain the list's declared type.
+    pub fn replace_document_root_tag(
+        &mut self,
+        id: NodeId,
+        replacement: SharedTag,
+    ) -> Result<(), EditError> {
+        let root = self.document_root_tag(id).ok_or(EditError::NotContainer)?;
+        match self.kind(id) {
+            NodeKind::NbtFile { .. } | NodeKind::RegionChunk { .. } => {
+                if tag_type(&replacement) != TagType::Compound {
+                    return Err(EditError::NotCompound);
+                }
+            }
+            NodeKind::Tag { .. } => {
+                if let Some(list) = self.parent_list_container(id) {
+                    let expected = match &*list.borrow() {
+                        TagValue::List(list) => list.value_type,
+                        _ => unreachable!(),
+                    };
+                    if tag_type(&replacement) != expected {
+                        return Err(EditError::CannotAppend);
+                    }
+                }
+            }
+            _ => return Err(EditError::NotContainer),
+        }
+
+        *root.borrow_mut() = (*replacement.borrow()).clone();
+        self.set_data_modified(id, true);
+        self.rebuild_expanded_children(id);
+        Ok(())
+    }
+
+    fn rebuild_expanded_children(&mut self, id: NodeId) {
+        if !self.is_expanded(id) {
+            return;
+        }
+        let Some(root) = self.document_root_tag(id) else {
+            return;
+        };
+        let values = match &*root.borrow() {
+            TagValue::Compound(compound) => compound
+                .iter_sorted()
+                .into_iter()
+                .map(|(_, tag)| tag)
+                .collect::<Vec<_>>(),
+            TagValue::List(list) => list.items.clone(),
+            _ => Vec::new(),
+        };
+        let children = std::mem::take(&mut self.node_mut(id).children);
+        for child in children {
+            self.kill(child);
+        }
+        for value in values {
+            self.alloc(NodeKind::Tag { tag: value }, Some(id));
+        }
     }
 
     pub fn is_tag_node(&self, id: NodeId) -> bool {

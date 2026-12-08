@@ -265,6 +265,10 @@ fn help_lists_options() {
     assert!(text.contains("Program Options:"));
     assert!(text.contains("-path=VALUE"));
     assert!(text.contains("-printtree"));
+    assert!(text.contains("-tag-path=VALUE"));
+    assert!(text.contains("-set=SNBT"));
+    assert!(text.contains("-machine-json"));
+    assert!(text.contains("-backup=MODE"));
 }
 
 #[test]
@@ -275,6 +279,17 @@ fn missing_path_prints_error_and_usage() {
     assert!(text.contains("Error: You must specify a path"));
     assert!(text.contains("Program Options:"));
     assert!(output.status.success());
+}
+
+#[test]
+fn friendly_errors_make_usage_failures_nonzero() {
+    let dir = TempDir::new("friendly-usage");
+    let output = run(dir.path(), &["--print", "--friendly-errors"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        stdout(&output).contains("You must specify a path"),
+        "{output:?}"
+    );
 }
 
 #[test]
@@ -376,4 +391,281 @@ fn region_chunk_path_resolves() {
     );
     assert!(stdout.contains("Chunk [5, 7]"), "{stdout}");
     assert!(stdout.contains("Nodes succeeded: 1"), "{stdout}");
+}
+
+#[test]
+fn snbt_set_uses_independent_tag_path() {
+    let dir = TempDir::new("snbt-set");
+    write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--set",
+            "42s",
+        ],
+    );
+    assert!(stdout(&output).contains("OK"), "{output:?}");
+    let output = run(dir.path(), &["--path", "test.dat/Level/Health", "--print"]);
+    assert!(stdout(&output).contains("Health: 42"), "{output:?}");
+}
+
+#[test]
+fn snbt_remove_create_and_merge_update_files() {
+    let dir = TempDir::new("snbt-edit");
+    write_fixture(&dir, "test.dat", CompressionType::GZip);
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Name",
+            "--remove",
+        ],
+    );
+    assert!(stdout(&output).contains("OK"), "{output:?}");
+    let output = run(dir.path(), &["--path", "test.dat/Level", "--print"]);
+    assert!(!stdout(&output).contains(" | Name:"), "{output:?}");
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Created",
+            "--create",
+            "{A:1b,Text:\"ok\"}",
+        ],
+    );
+    assert!(stdout(&output).contains("OK"), "{output:?}");
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Nums[+]",
+            "--create",
+            "9",
+        ],
+    );
+    assert!(stdout(&output).contains("OK"), "{output:?}");
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level",
+            "--merge",
+            "{Name:\"Alex\",Extra:{X:1}}",
+        ],
+    );
+    assert!(stdout(&output).contains("OK"), "{output:?}");
+
+    let output = run(dir.path(), &["--path", "test.dat/Level", "--print"]);
+    let text = stdout(&output);
+    assert!(text.contains(" | Created: 2 entries"), "{text}");
+    assert!(text.contains(" | Nums: 3 entries"), "{text}");
+    assert!(text.contains(" | Extra: 1 entry"), "{text}");
+    assert!(text.contains(" | Name: Alex"), "{text}");
+}
+
+#[test]
+fn invalid_snbt_is_reported_without_changing_the_file() {
+    let dir = TempDir::new("snbt-invalid");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let before = std::fs::read(&path).unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--set",
+            "128b",
+        ],
+    );
+    assert!(stdout(&output).contains("ERROR (apply)"), "{output:?}");
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn machine_json_prints_typed_values_without_human_output() {
+    let dir = TempDir::new("machine-print");
+    write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--print",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(stderr(&output).is_empty(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["command"], "print");
+    assert_eq!(value["summary"]["succeeded"], 1);
+    assert_eq!(value["results"][0]["type"], "short");
+    assert_eq!(value["results"][0]["value"], 20);
+    assert!(!stdout(&output).contains("Operation complete"));
+}
+
+#[test]
+fn machine_json_reports_edit_results_and_failures() {
+    let dir = TempDir::new("machine-edit");
+    write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--set",
+            "42s",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["results"][0]["value"], 42);
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--set",
+            "128b",
+            "--machine-json",
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["summary"]["failed"], 1);
+    assert!(value["results"][0]["error"].is_string());
+}
+
+#[test]
+fn machine_json_option_errors_stay_machine_readable() {
+    let dir = TempDir::new("machine-option-error");
+    let output = run(dir.path(), &["--machine-json", "--bogus"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(stderr(&output).is_empty(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "invalid_options");
+}
+
+#[test]
+fn output_truncation_and_friendly_errors_are_opt_in() {
+    let dir = TempDir::new("output-policy");
+    write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat/Level/Name",
+            "--print",
+            "--max-output",
+            "8",
+        ],
+    );
+    assert!(stdout(&output).contains("Name:..."), "{output:?}");
+    assert!(!stdout(&output).contains("Steve"), "{output:?}");
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--set",
+            "128b",
+            "--friendly-errors",
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(stderr(&output).contains("Error:"), "{output:?}");
+    assert!(
+        !stderr(&output).contains("Unhandled exception"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn backup_default_never_timestamp_and_directory_modes() {
+    let dir = TempDir::new("backup-default");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let original = std::fs::read(&path).unwrap();
+    let output = run(
+        dir.path(),
+        &["--path", "test.dat/Level/Health", "--setvalue", "15"],
+    );
+    assert!(stdout(&output).contains("OK"), "{output:?}");
+    assert_eq!(
+        std::fs::read(dir.path().join("test.dat.bak")).unwrap(),
+        original
+    );
+
+    let dir = TempDir::new("backup-never");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat/Level/Health",
+            "--setvalue",
+            "15",
+            "--backup",
+            "never",
+        ],
+    );
+    assert!(stdout(&output).contains("OK"), "{output:?}");
+    assert!(!dir.path().join("test.dat.bak").exists());
+    assert!(nbt_format::load_tree_file(path, CompressionType::GZip).is_ok());
+
+    let dir = TempDir::new("backup-timestamp");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let original = std::fs::read(&path).unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat/Level/Health",
+            "--setvalue",
+            "15",
+            "--backup",
+            "timestamp",
+            "--backup-dir",
+            "backups",
+        ],
+    );
+    assert!(stdout(&output).contains("OK"), "{output:?}");
+    let backups = std::fs::read_dir(dir.path().join("backups"))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(std::fs::read(backups[0].path()).unwrap(), original);
+    assert!(!dir.path().join("test.dat.bak").exists());
 }

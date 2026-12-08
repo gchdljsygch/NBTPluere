@@ -37,6 +37,9 @@ cargo build --release
 .\target\release\nbtutil.exe --path "E:\world\level.dat" --printtree --types
 .\target\release\nbtutil.exe --path "E:\world\level.dat/Data/Player/Health" --setvalue 20
 .\target\release\nbtutil.exe --path "E:\world\level.dat" --json out.json
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --set '20s'
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --print --machine-json
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --set '20s' --backup timestamp
 ```
 
 `nbtutil` 的选项、文本输出与退出码尽量与原版一致：
@@ -47,6 +50,14 @@ cargo build --release
 * 汇总行固定为 `Operation complete.  Nodes succeeded: N  Nodes failed: M`（两个空格）
 * Windows 控制台换行使用 CRLF，与原版 `Console.WriteLine` 一致
 * 正常路径（包括“路径错误”等提示）退出码为 0；原版 `Main` 返回 `void`，只有未捕获异常才非 0
+
+新增功能均为 opt-in，完整语法见 [`cli.md`](cli.md)：
+
+* `--tag-path` 使用独立标签路径语法（`$`、点号、引号键、列表下标、`[+]`），不改变 `--path`
+* `--set`、`--remove`、`--create`、`--merge` 接收/操作 SNBT
+* `--machine-json` 只输出一条机器可读 JSON，并返回非零退出码表示失败
+* `--max-output` 截断人类可读标签输出；`--friendly-errors` 使用简洁错误并在失败时返回非零退出码
+* `--backup=bak|timestamp|never` 与 `--backup-dir` 配置备份，默认仍为 `.bak`
 
 平台说明：在部分 Windows/国内网络下 crates.io 的证书吊销查询会失败，仓库根目录的 `.cargo/config.toml` 已关闭 Cargo 的吊销检查（见该文件注释）。
 
@@ -84,7 +95,7 @@ cargo build --release
 11. **`nbtutil` 未知选项**：原版 NDesk 抛出未捕获异常；Rust 版打印 `No option found for: ...` 并退出 2。
 12. **界面缩放**：原版按系统 DPI 与字号自动缩放，没有手动入口。Rust 版默认以 125% 绘制（`settings::DEFAULT_UI_SCALE`，文字、图标、行高与点击区域一起放大，窗口初始尺寸同步预乘），并新增 `View` 菜单：`Zoom In`/`Zoom Out`/`Reset Zoom`（`Ctrl +`、`Ctrl -`、`Ctrl 0`）与 100%–200% 预设，选择写入 `settings.ini`。`Ctrl 0` 恢复到默认 125% 而非 100%。
 
-保存普通 NBT、Anvil、经典和 Cubic 区域文件时，编辑器与 CLI 会在同一目录写入临时文件，再原子替换目标。覆盖时，`原文件名.bak` 保留上一版的原始字节。区域文件的一次保存包含全部已修改区块和待删除区块。目录浏览仅探测 NBT 文件头，展开文件时才解析内容。
+保存普通 NBT、Anvil、经典和 Cubic 区域文件时，编辑器与 CLI 会在同一目录写入临时文件，再原子替换目标。默认覆盖时，`原文件名.bak` 保留上一版的原始字节；CLI 可通过 `--backup=timestamp|never` 和 `--backup-dir` 改变策略。备份失败时不会发布新文件。区域文件的一次保存包含全部已修改区块和待删除区块。目录浏览仅探测 NBT 文件头，展开文件时才解析内容。
 
 NBT 读写最多支持 128 层容器。根 Compound 算一层，每嵌套一个 List 或 Compound 再算一层。数组读取按实际收到的数据增长，遇到截断会返回错误。
 
@@ -97,7 +108,7 @@ NBT 读写最多支持 128 层容器。根 Compound 算一层，每嵌套一个 
 cargo test                 # 全部单元/集成测试
 cargo test -p nbt-format   # NBT 读写、.NET 顺序、压缩、region、JSON、数字格式
 cargo test -p nbt-model    # 节点模型、编辑/保存、region chunk、搜索、替换
-cargo test -p nbt-util     # CLI 端到端（打印、setvalue、setlist、json、帮助）
+cargo test -p nbt-util     # CLI 端到端（旧命令、SNBT、标签路径、机器 JSON、备份与输出策略）
 cargo test -p nbt-explorer # 十六进制/文本转换
 ```
 
@@ -110,6 +121,8 @@ cargo test -p nbt-explorer # 十六进制/文本转换
 * region chunk 编辑与延迟删除
 * 搜索规则/名称-值搜索/替换添加与 `SyncTag`
 * CLI 输出文本、类型前缀、JSON 内容与不截断行为、通配符路径
+* SNBT 标量/数组/列表/复合解析、独立标签路径、`set/remove/create/merge` 端到端编辑
+* 机器 JSON 结构与纯 stdout 行为、输出截断、友好错误退出码、三种备份模式与备份目录
 * 界面缩放的默认值、`settings.ini` 中 `[ui] scale` 的解析/回写/越界与非法值处理、缩放步进
 
 `crates/nbt-util/examples/make_fixture.rs` 可快速生成一个测试用 `level.dat`，`make_region.rs` 生成含三个区块的 `r.0.0.mca`：
@@ -127,9 +140,12 @@ cargo run -p nbt-util --example make_region  -- C:\temp\r.0.0.mca
 * 规则/替换窗口的“搜索根”面包屑用文字按钮实现，点击可切换搜索根。
 * GUI 的规则树不显示原版图标；功能与层级一致。
 * 替换标签树支持值编辑、数组十六进制编辑、重命名、删除；不支持把 compound/list 作为替换目标值的深层编辑（与原版 Replacement 树的新建方式一致，新建值均为默认值，可再编辑标量/数组）。
+* 暂不支持 Bedrock 小端 NBT、`level.dat` 的 8 字节头部或 LevelDB 世界存档；评估与实施建议见 [`bedrock-nbt-assessment.md`](bedrock-nbt-assessment.md)。
 
 ## 相关文档
 
 * [`../README.md`](../README.md)：项目总览、目录结构与快速开始
 * [`gui-behavior-spec.md`](gui-behavior-spec.md)：WinForms 版 GUI 行为规格（Rust GUI 的复刻依据）
+* [`cli.md`](cli.md)：`nbtutil` CLI、SNBT、标签路径、机器 JSON、备份与输出策略
+* [`bedrock-nbt-assessment.md`](bedrock-nbt-assessment.md)：Bedrock 小端 NBT/LevelDB 支持评估
 * [`../reference/README.md`](../reference/README.md)：C# 参考实现的定位与目录说明

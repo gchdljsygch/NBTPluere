@@ -28,6 +28,16 @@ fn print_usage_text(i18n: I18n) {
         ("-json=VALUE", Key::CliJson),
         ("-setvalue=VALUE", Key::CliSetValue),
         ("-setlist=VALUE", Key::CliSetList),
+        ("-tag-path=VALUE", Key::CliTagPath),
+        ("-set=SNBT", Key::CliSet),
+        ("-remove", Key::CliRemove),
+        ("-create=SNBT", Key::CliCreate),
+        ("-merge=SNBT", Key::CliMerge),
+        ("-machine-json", Key::CliMachineJson),
+        ("-max-output=VALUE", Key::CliMaxOutput),
+        ("-friendly-errors", Key::CliFriendlyErrors),
+        ("-backup=MODE", Key::CliBackup),
+        ("-backup-dir=VALUE", Key::CliBackupDir),
         ("-help", Key::CliHelp),
     ];
     for (prototype, description) in entries {

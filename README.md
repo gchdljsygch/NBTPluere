@@ -36,6 +36,8 @@ NBTExplorer 是一个开源的 NBT 编辑器，用于查看和编辑 Minecraft �
 ├── docs/
 │   ├── rust-port.md         # 架构、行为一致性要点、有意差异、测试说明
 │   ├── gui-behavior-spec.md # WinForms 版 GUI 行为规格（Rust GUI 的复刻依据）
+│   ├── cli.md               # nbtutil 完整 CLI、SNBT、标签路径与机器 JSON 参考
+│   ├── bedrock-nbt-assessment.md # Bedrock 小端 NBT/LevelDB 支持评估
 │   └── windows-installer.md # Windows 安装包生成、覆盖升级与卸载
 ├── installer/               # Inno Setup 安装器与 Windows 打包脚本
 ├── reference/               # 参考实现，不参与构建
@@ -61,9 +63,20 @@ cargo build --release
 .\target\release\nbtutil.exe --path "E:\world\level.dat" --printtree --types
 .\target\release\nbtutil.exe --path "E:\world\level.dat/Data/Player/Health" --setvalue 20
 .\target\release\nbtutil.exe --path "E:\world\level.dat" --json out.json
+
+# 新增：独立标签路径 + SNBT 编辑
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --set '20s'
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Inventory[+]' --create '{id:"minecraft:stone",Count:1b}'
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data' --merge '{GameRules:{doDaylightCycle:0b}}'
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.OldTag' --remove
+
+# 新增：机器 JSON、输出截断、友好错误和备份策略
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --print --machine-json
+.\target\release\nbtutil.exe --path level.dat --printtree --max-output 120 --friendly-errors
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --set '20s' --backup timestamp
 ```
 
-`nbtutil` 的 NDesk 风格选项、输出文本与退出码尽量与原版一致，细节见 [docs/rust-port.md](docs/rust-port.md)。
+`nbtutil` 默认保留原 NDesk 风格选项、输出文本与退出码；新增功能均为显式 opt-in。完整 CLI 参考见 [docs/cli.md](docs/cli.md)，行为一致性说明见 [docs/rust-port.md](docs/rust-port.md)。Bedrock 小端 NBT/LevelDB 当前不受支持，评估见 [docs/bedrock-nbt-assessment.md](docs/bedrock-nbt-assessment.md)。
 
 ## Windows 安装包
 
@@ -87,7 +100,7 @@ winget install --id JRSoftware.InnoSetup -e
 cargo test                 # 全部单元/集成测试
 cargo test -p nbt-format   # NBT 读写、.NET 顺序、压缩、region、JSON、数字格式
 cargo test -p nbt-model    # 节点模型、编辑/保存、region chunk、搜索、替换
-cargo test -p nbt-util     # CLI 端到端（打印、setvalue、setlist、json、帮助）
+cargo test -p nbt-util     # CLI 端到端（旧命令、SNBT、标签路径、机器 JSON、备份与输出策略）
 cargo test -p nbt-explorer # 十六进制/文本转换
 ```
 
@@ -97,6 +110,8 @@ cargo test -p nbt-explorer # 十六进制/文本转换
 
 * [docs/rust-port.md](docs/rust-port.md) —— 工作区结构、行为一致性要点、有意差异、测试与已知限制
 * [docs/gui-behavior-spec.md](docs/gui-behavior-spec.md) —— WinForms 版 GUI 行为规格
+* [docs/cli.md](docs/cli.md) —— `nbtutil` CLI、SNBT、标签路径、机器 JSON、备份与输出策略
+* [docs/bedrock-nbt-assessment.md](docs/bedrock-nbt-assessment.md) —— Bedrock 小端 NBT/LevelDB 支持评估
 * [docs/windows-installer.md](docs/windows-installer.md) —— Windows 安装包生成、覆盖升级与卸载
 * [reference/README.md](reference/README.md) —— C# 参考实现的定位、目录说明与布局差异
 * [reference/csharp/README.md](reference/csharp/README.md) —— 上游 README（格式支持与系统要求）

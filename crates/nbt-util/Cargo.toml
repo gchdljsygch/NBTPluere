@@ -14,3 +14,4 @@ path = "src/main.rs"
 nbt-text.workspace = true
 nbt-format.workspace = true
 nbt-model.workspace = true
+serde_json = "1"

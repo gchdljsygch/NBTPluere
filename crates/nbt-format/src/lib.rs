@@ -30,13 +30,17 @@ pub mod io;
 pub mod json;
 pub mod numfmt;
 pub mod region;
+pub mod save;
+pub mod snbt;
 pub mod tag;
 
 pub use compound::TagCompound;
 pub use compression::{
-    compress_bytes, decompress_bytes, load_tree_file, save_tree_file, CompressionType,
+    compress_bytes, decompress_bytes, load_tree_file, save_tree_file, save_tree_file_with_options,
+    CompressionType,
 };
 pub use error::{NbtError, RegionError, Result};
 pub use io::{read_tag_value, write_tag_value, NbtTree};
 pub use region::{RegionCoordinates, RegionFile, RegionKey};
+pub use save::{BackupPolicy, SaveOptions};
 pub use tag::{Tag, TagList, TagType};

@@ -184,7 +184,8 @@ impl TagCompound {
         true
     }
 
-    fn remove_value(&mut self, key: &str) -> Option<Tag> {
+    /// Remove and return a value while preserving dictionary slot semantics.
+    pub fn remove_value(&mut self, key: &str) -> Option<Tag> {
         let slot = self.index.remove(key)?;
         let entry = self.entries[slot].take();
         self.free.push(slot);

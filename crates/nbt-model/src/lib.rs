@@ -20,6 +20,7 @@ pub mod registry;
 pub mod search;
 pub mod shared;
 pub mod store;
+pub mod tag_path;
 
 pub use natural::natural_compare;
 pub use node_text::NodeText;
@@ -40,6 +41,7 @@ pub use shared::{
 pub use store::{
     ClipboardData, GroupCapabilities, Node, NodeCapabilities, NodeId, NodeKind, NodeStore,
 };
+pub use tag_path::{PathSegment, TagPath, TagPathError};
 
 pub use nbt_format as format;
 pub use nbt_format::{CompressionType, NbtTree, Tag, TagType};

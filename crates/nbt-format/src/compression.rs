@@ -94,7 +94,17 @@ pub fn save_tree_file(
     compression: CompressionType,
     tree: &NbtTree,
 ) -> Result<()> {
-    crate::atomic_save::replace(path.as_ref(), |file| {
+    save_tree_file_with_options(path, compression, tree, crate::SaveOptions::default())
+}
+
+/// Atomically saves the tree using an explicit backup policy.
+pub fn save_tree_file_with_options(
+    path: impl AsRef<Path>,
+    compression: CompressionType,
+    tree: &NbtTree,
+    options: crate::SaveOptions,
+) -> Result<()> {
+    crate::atomic_save::replace_with_options(path.as_ref(), options, |file| {
         let mut output = BufWriter::new(file);
         let level = Compression::default();
         match compression {
