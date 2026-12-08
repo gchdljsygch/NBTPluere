@@ -11,9 +11,9 @@
 
 use std::path::Path;
 
-use nbt_format::CompressionType;
+use nbt_format::{ByteOrder, CompressionType};
 
-use crate::store::{detect_nbt_compression, NodeKind};
+use crate::store::NodeKind;
 use crate::StoreError;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -122,7 +122,11 @@ fn is_integer(text: &str) -> bool {
 /// Applies the registry the way `DirectoryDataNode.ExpandCore` does: every
 /// matching record creates a node and the last one wins.
 pub fn create_node_for_path(path: &str) -> Option<NodeKind> {
-    create_node(registered_type(path)?, path)
+    create_node_for_path_with_order(path, ByteOrder::Big)
+}
+
+pub fn create_node_for_path_with_order(path: &str, order: ByteOrder) -> Option<NodeKind> {
+    create_node(registered_type(path)?, path, order)
 }
 
 fn registered_type(path: &str) -> Option<FileType> {
@@ -135,36 +139,40 @@ fn registered_type(path: &str) -> Option<FileType> {
 
 /// Explicit opens validate the entire file once, including unregistered extensions.
 /// The node retains that tree until expansion or refresh.
-pub(crate) fn open_document(path: &str) -> Option<NodeKind> {
-    open_document_result(path).ok()
+pub(crate) fn open_document_with_order(path: &str, order: ByteOrder) -> Option<NodeKind> {
+    open_document_result_with_order(path, order).ok()
 }
 
-pub(crate) fn open_document_result(path: &str) -> Result<NodeKind, StoreError> {
+pub(crate) fn open_document_result_with_order(
+    path: &str,
+    order: ByteOrder,
+) -> Result<NodeKind, StoreError> {
     match registered_type(path).unwrap_or(FileType::NbtFile) {
         FileType::NbtFile => {
-            let (nbt, compression) =
-                nbt_format::compression::load_tree_file_auto(path).map_err(|source| {
-                    StoreError::ReadFile {
-                        path: Path::new(path).to_path_buf(),
-                        source,
-                    }
-                })?;
+            let (nbt, compression) = nbt_format::compression::load_tree_file_auto_with_order(
+                path, order,
+            )
+            .map_err(|source| StoreError::ReadFile {
+                path: Path::new(path).to_path_buf(),
+                source,
+            })?;
             let tree = crate::tree_to_shared(&nbt)
                 .ok_or_else(|| StoreError::NoFileRoot(Path::new(path).to_path_buf()))?;
             Ok(NodeKind::NbtFile {
                 path: Path::new(path).to_owned(),
                 compression,
+                byte_order: order,
                 tree: Some(tree),
             })
         }
-        file_type => create_node(file_type, path)
+        file_type => create_node(file_type, path, order)
             .ok_or_else(|| StoreError::NoFileRoot(Path::new(path).to_path_buf())),
     }
 }
 
-fn create_node(file_type: FileType, path: &str) -> Option<NodeKind> {
+fn create_node(file_type: FileType, path: &str, order: ByteOrder) -> Option<NodeKind> {
     match file_type {
-        FileType::NbtFile => open_nbt_file(path),
+        FileType::NbtFile => open_nbt_file_with_order(path, order),
         FileType::RegionFile => Some(NodeKind::RegionFile {
             path: Path::new(path).to_path_buf(),
             region: None,
@@ -180,10 +188,16 @@ fn create_node(file_type: FileType, path: &str) -> Option<NodeKind> {
 
 /// Recognize the root header without parsing the payload during directory discovery.
 pub fn open_nbt_file(path: &str) -> Option<NodeKind> {
-    let compression = detect_nbt_compression(path)?;
+    open_nbt_file_with_order(path, ByteOrder::Big)
+}
+
+pub fn open_nbt_file_with_order(path: &str, order: ByteOrder) -> Option<NodeKind> {
+    let compression =
+        nbt_format::compression::probe_tree_file_with_order(Path::new(path), order).ok()?;
     Some(NodeKind::NbtFile {
         path: Path::new(path).to_path_buf(),
         compression,
+        byte_order: order,
         tree: None,
     })
 }

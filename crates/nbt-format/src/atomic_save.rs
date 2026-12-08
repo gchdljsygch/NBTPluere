@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
 
 static BACKUP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static FILE_OPERATIONS: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 pub(crate) fn replace<T>(path: &Path, write: impl FnOnce(&mut File) -> Result<T>) -> Result<T> {
@@ -22,8 +23,7 @@ pub(crate) fn replace_with_options<T>(
     write: impl FnOnce(&mut File) -> Result<T>,
 ) -> Result<T> {
     // Serialize backup rotation with publication for saves made by this process.
-    static SAVES: Mutex<()> = Mutex::new(());
-    let _guard = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = FILE_OPERATIONS.lock().unwrap_or_else(|e| e.into_inner());
     let path = match fs::canonicalize(path) {
         Ok(path) => path,
         Err(e) if e.kind() == ErrorKind::NotFound => path.to_owned(),
@@ -78,6 +78,62 @@ pub(crate) fn replace_with_options<T>(
     Ok(result)
 }
 
+/// Creates the configured backup before removing a file. A backup failure
+/// leaves the original untouched.
+pub(crate) fn delete_with_options(path: &Path, options: SaveOptions) -> Result<()> {
+    let _guard = FILE_OPERATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut original = File::open(&path)?;
+    let metadata = original.metadata()?;
+    if !metadata.is_file() {
+        return Err(NbtError::Io(io::Error::new(
+            ErrorKind::InvalidInput,
+            "path is not a regular file",
+        )));
+    }
+    let permissions = metadata.permissions();
+    if permissions.readonly() {
+        return Err(NbtError::ReadOnly);
+    }
+    #[cfg(unix)]
+    let directory = File::open(
+        path.parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    )?;
+
+    if options.backup != BackupPolicy::Never {
+        let backup_path = backup_path(&path, &options)?;
+        let backup_parent = backup_path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(backup_parent)?;
+        let mut backup = NamedTempFile::new_in(backup_parent)?;
+        io::copy(&mut original, backup.as_file_mut())?;
+        backup.as_file().set_permissions(permissions)?;
+        backup.as_file().sync_all()?;
+        backup
+            .persist(&backup_path)
+            .map_err(|e| NbtError::ReplaceBackup {
+                path: backup_path,
+                source: e.error,
+            })?;
+        #[cfg(unix)]
+        File::open(backup_parent)?.sync_all()?;
+    }
+
+    drop(original);
+    fs::remove_file(&path)?;
+    #[cfg(unix)]
+    directory.sync_all()?;
+    Ok(())
+}
+
 fn backup_path(path: &Path, options: &SaveOptions) -> Result<PathBuf> {
     let directory = options
         .backup_dir
@@ -129,6 +185,50 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
         replace(&path, |f| Ok(f.write_all(b"third")?)).unwrap();
         assert_eq!(fs::read(backup).unwrap(), b"second");
+    }
+
+    #[test]
+    fn delete_backs_up_before_removing_and_honors_never() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("level.dat");
+        fs::write(&path, b"original").unwrap();
+        delete_with_options(&path, SaveOptions::default()).unwrap();
+        assert!(!path.exists());
+        assert_eq!(
+            fs::read(dir.path().join("level.dat.bak")).unwrap(),
+            b"original"
+        );
+
+        let path = dir.path().join("without-backup.dat");
+        fs::write(&path, b"original").unwrap();
+        delete_with_options(
+            &path,
+            SaveOptions {
+                backup: BackupPolicy::Never,
+                backup_dir: None,
+            },
+        )
+        .unwrap();
+        assert!(!path.exists());
+        assert!(!dir.path().join("without-backup.dat.bak").exists());
+    }
+
+    #[test]
+    fn delete_backup_failure_leaves_the_original_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("level.dat");
+        fs::write(&path, b"original").unwrap();
+        let blocked_parent = dir.path().join("not-a-directory");
+        fs::write(&blocked_parent, b"blocked").unwrap();
+        let result = delete_with_options(
+            &path,
+            SaveOptions {
+                backup: BackupPolicy::Bak,
+                backup_dir: Some(blocked_parent),
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
     }
 
     #[test]

@@ -162,6 +162,12 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Some(TagType::ShortArray)
             }
+            Some('F' | 'D') => {
+                let kind = self.bump().expect("checked array marker");
+                return Err(self.error(format!(
+                    "typed array [{kind};] is not supported; use a list of numeric tags"
+                )));
+            }
             _ => None,
         };
         if let Some(array_type) = array_type {
@@ -435,5 +441,20 @@ mod tests {
         assert!(parse("[1,2s]").is_err());
         assert!(parse("{a:1} extra").is_err());
         assert!(parse(r#""unterminated"#).is_err());
+    }
+
+    #[test]
+    fn rejects_unsupported_float_arrays_instead_of_silently_changing_type() {
+        for input in ["[F;]", "[F;1.5f]", "[D;1.5]", "[D;1.5d,2.5d]"] {
+            let error = parse(input).unwrap_err();
+            assert!(
+                error.message.contains("is not supported"),
+                "{input}: {error}"
+            );
+        }
+        assert_eq!(
+            parse("[1.5f]").unwrap(),
+            Tag::List(TagList::with_items(TagType::Float, vec![Tag::Float(1.5)]))
+        );
     }
 }

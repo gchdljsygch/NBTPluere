@@ -23,6 +23,86 @@ use std::io::{Read, Write};
 /// traversed recursively by the editor, serializer and drop implementations.
 const MAX_CONTAINER_DEPTH: usize = 128;
 
+/// Byte order used by a standalone NBT payload.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ByteOrder {
+    #[default]
+    Big,
+    Little,
+}
+
+impl ByteOrder {
+    fn i16(self, bytes: [u8; 2]) -> i16 {
+        match self {
+            Self::Big => i16::from_be_bytes(bytes),
+            Self::Little => i16::from_le_bytes(bytes),
+        }
+    }
+
+    fn i32(self, bytes: [u8; 4]) -> i32 {
+        match self {
+            Self::Big => i32::from_be_bytes(bytes),
+            Self::Little => i32::from_le_bytes(bytes),
+        }
+    }
+
+    fn i64(self, bytes: [u8; 8]) -> i64 {
+        match self {
+            Self::Big => i64::from_be_bytes(bytes),
+            Self::Little => i64::from_le_bytes(bytes),
+        }
+    }
+
+    fn f32(self, bytes: [u8; 4]) -> f32 {
+        match self {
+            Self::Big => f32::from_be_bytes(bytes),
+            Self::Little => f32::from_le_bytes(bytes),
+        }
+    }
+
+    fn f64(self, bytes: [u8; 8]) -> f64 {
+        match self {
+            Self::Big => f64::from_be_bytes(bytes),
+            Self::Little => f64::from_le_bytes(bytes),
+        }
+    }
+
+    fn bytes_f32(self, value: f32) -> [u8; 4] {
+        match self {
+            Self::Big => value.to_be_bytes(),
+            Self::Little => value.to_le_bytes(),
+        }
+    }
+
+    fn bytes_f64(self, value: f64) -> [u8; 8] {
+        match self {
+            Self::Big => value.to_be_bytes(),
+            Self::Little => value.to_le_bytes(),
+        }
+    }
+
+    fn bytes_i16(self, value: i16) -> [u8; 2] {
+        match self {
+            Self::Big => value.to_be_bytes(),
+            Self::Little => value.to_le_bytes(),
+        }
+    }
+
+    fn bytes_i32(self, value: i32) -> [u8; 4] {
+        match self {
+            Self::Big => value.to_be_bytes(),
+            Self::Little => value.to_le_bytes(),
+        }
+    }
+
+    fn bytes_i64(self, value: i64) -> [u8; 8] {
+        match self {
+            Self::Big => value.to_be_bytes(),
+            Self::Little => value.to_le_bytes(),
+        }
+    }
+}
+
 /// A parsed NBT tree: a root compound plus the name stored in the root header.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NbtTree {
@@ -58,6 +138,12 @@ impl NbtTree {
 
     /// `NbtTree.ReadFrom(stream)`
     pub fn read_from<R: Read>(reader: &mut R) -> Result<NbtTree> {
+        Self::read_from_with_order(reader, ByteOrder::Big)
+    }
+
+    /// Reads a standalone NBT payload using an explicitly selected byte order.
+    /// Bedrock `level.dat` headers and LevelDB containers are not handled here.
+    pub fn read_from_with_order<R: Read>(reader: &mut R, order: ByteOrder) -> Result<NbtTree> {
         let mut first = [0u8; 1];
         let read = read_some(reader, &mut first)?;
         if read == 0 {
@@ -73,8 +159,8 @@ impl NbtTree {
                 root: None,
             });
         }
-        let name = read_string(reader)?;
-        let root = read_compound_payload(reader, 1)?;
+        let name = read_string_with_order(reader, order)?;
+        let root = read_compound_payload(reader, 1, order)?;
         Ok(NbtTree {
             name,
             root: Some(root),
@@ -83,10 +169,15 @@ impl NbtTree {
 
     /// `NbtTree.WriteTo(stream)`; writes nothing when there is no root.
     pub fn write_to<W: Write>(&self, writer: &mut W) -> Result<()> {
+        self.write_to_with_order(writer, ByteOrder::Big)
+    }
+
+    /// Writes a standalone NBT payload using an explicitly selected byte order.
+    pub fn write_to_with_order<W: Write>(&self, writer: &mut W, order: ByteOrder) -> Result<()> {
         if let Some(root) = &self.root {
             writer.write_all(&[TagType::Compound as u8])?;
-            write_string(writer, &self.name)?;
-            write_compound_payload(writer, root, 1)?;
+            write_string_with_order(writer, &self.name, order)?;
+            write_compound_payload(writer, root, 1, order)?;
         }
         Ok(())
     }
@@ -129,33 +220,37 @@ fn read_u8_raw<R: Read>(reader: &mut R) -> Result<u8> {
     Ok(b[0])
 }
 
-fn read_i16<R: Read>(reader: &mut R) -> Result<i16> {
+fn read_i16<R: Read>(reader: &mut R, order: ByteOrder) -> Result<i16> {
     let mut b = [0u8; 2];
     if read_some(reader, &mut b)? < 2 {
         return Err(NbtError::EndOfStream);
     }
-    Ok(i16::from_be_bytes(b))
+    Ok(order.i16(b))
 }
 
-fn read_i32<R: Read>(reader: &mut R) -> Result<i32> {
+fn read_i32<R: Read>(reader: &mut R, order: ByteOrder) -> Result<i32> {
     let mut b = [0u8; 4];
     if read_some(reader, &mut b)? < 4 {
         return Err(NbtError::EndOfStream);
     }
-    Ok(i32::from_be_bytes(b))
+    Ok(order.i32(b))
 }
 
-fn read_i64<R: Read>(reader: &mut R) -> Result<i64> {
+fn read_i64<R: Read>(reader: &mut R, order: ByteOrder) -> Result<i64> {
     let mut b = [0u8; 8];
     if read_some(reader, &mut b)? < 8 {
         return Err(NbtError::EndOfStream);
     }
-    Ok(i64::from_be_bytes(b))
+    Ok(order.i64(b))
 }
 
 /// Reads a length-prefixed UTF-8 string.
 pub fn read_string<R: Read>(reader: &mut R) -> Result<String> {
-    let len = read_i16(reader)?;
+    read_string_with_order(reader, ByteOrder::Big)
+}
+
+fn read_string_with_order<R: Read>(reader: &mut R, order: ByteOrder) -> Result<String> {
+    let len = read_i16(reader, order)?;
     if len < 0 {
         return Err(NbtError::NegativeLength);
     }
@@ -167,9 +262,13 @@ pub fn read_string<R: Read>(reader: &mut R) -> Result<String> {
 /// Writes a length-prefixed UTF-8 string, wrapping the length to 16 bits like
 /// `BitConverter.GetBytes((short)bytes.Length)`.
 pub fn write_string<W: Write>(writer: &mut W, value: &str) -> Result<()> {
+    write_string_with_order(writer, value, ByteOrder::Big)
+}
+
+fn write_string_with_order<W: Write>(writer: &mut W, value: &str, order: ByteOrder) -> Result<()> {
     let bytes = value.as_bytes();
     let len = bytes.len() as u16;
-    writer.write_all(&len.to_be_bytes())?;
+    writer.write_all(&order.bytes_i16(len as i16))?;
     writer.write_all(bytes)?;
     Ok(())
 }
@@ -177,60 +276,69 @@ pub fn write_string<W: Write>(writer: &mut W, value: &str) -> Result<()> {
 /// Reads a tag payload for a known type.  `TAG_END` returns `Tag::End` (the
 /// reader never reaches this case because END is handled as a terminator).
 pub fn read_tag_value<R: Read>(reader: &mut R, tag_type: TagType) -> Result<Tag> {
-    read_value_at_depth(reader, tag_type, 0)
+    read_value_at_depth(reader, tag_type, 0, ByteOrder::Big)
 }
 
-fn read_value_at_depth<R: Read>(reader: &mut R, tag_type: TagType, depth: usize) -> Result<Tag> {
+fn read_value_at_depth<R: Read>(
+    reader: &mut R,
+    tag_type: TagType,
+    depth: usize,
+    order: ByteOrder,
+) -> Result<Tag> {
     check_nesting(tag_type, depth)?;
     match tag_type {
-        TagType::List => read_list(reader, depth + 1),
-        TagType::Compound => Ok(Tag::Compound(read_compound_payload(reader, depth + 1)?)),
+        TagType::List => read_list(reader, depth + 1, order),
+        TagType::Compound => Ok(Tag::Compound(read_compound_payload(
+            reader,
+            depth + 1,
+            order,
+        )?)),
         TagType::End => Ok(Tag::End),
         TagType::Byte => Ok(Tag::Byte(read_u8_raw(reader)?)),
-        TagType::Short => Ok(Tag::Short(read_i16(reader)?)),
-        TagType::Int => Ok(Tag::Int(read_i32(reader)?)),
-        TagType::Long => Ok(Tag::Long(read_i64(reader)?)),
-        TagType::Float => Ok(Tag::Float(f32::from_be_bytes(read_array::<4, R>(reader)?))),
-        TagType::Double => Ok(Tag::Double(f64::from_be_bytes(read_array::<8, R>(reader)?))),
+        TagType::Short => Ok(Tag::Short(read_i16(reader, order)?)),
+        TagType::Int => Ok(Tag::Int(read_i32(reader, order)?)),
+        TagType::Long => Ok(Tag::Long(read_i64(reader, order)?)),
+        TagType::Float => Ok(Tag::Float(order.f32(read_array::<4, R>(reader)?))),
+        TagType::Double => Ok(Tag::Double(order.f64(read_array::<8, R>(reader)?))),
         TagType::ByteArray => {
-            let len = read_i32(reader)?;
+            let len = read_i32(reader, order)?;
             if len < 0 {
                 return Err(NbtError::NegativeLength);
             }
             let data = read_exact_bytes(reader, len as usize)?;
             Ok(Tag::ByteArray(data))
         }
-        TagType::String => Ok(Tag::String(read_string(reader)?)),
+        TagType::String => Ok(Tag::String(read_string_with_order(reader, order)?)),
         TagType::IntArray => {
-            let len = read_i32(reader)?;
+            let len = read_i32(reader, order)?;
             if len < 0 {
                 return Err(NbtError::NegativeLength);
             }
             let mut data = Vec::new();
             for _ in 0..len {
-                data.push(read_i32(reader)?);
+                data.push(read_i32(reader, order)?);
             }
             Ok(Tag::IntArray(data))
         }
         TagType::LongArray => {
-            let len = read_i32(reader)?;
+            let len = read_i32(reader, order)?;
             if len < 0 {
                 return Err(NbtError::NegativeLength);
             }
             let mut data = Vec::new();
             for _ in 0..len {
-                data.push(read_i64(reader)?);
+                data.push(read_i64(reader, order)?);
             }
             Ok(Tag::LongArray(data))
         }
         TagType::ShortArray => {
-            let len = read_i32(reader)?;
+            let len = read_i32(reader, order)?;
             if len < 0 {
                 return Err(NbtError::NegativeLength);
             }
             let mut data = Vec::new();
             for _ in 0..len {
-                data.push(read_i16(reader)?);
+                data.push(read_i16(reader, order)?);
             }
             Ok(Tag::ShortArray(data))
         }
@@ -245,13 +353,13 @@ fn read_array<const N: usize, R: Read>(reader: &mut R) -> Result<[u8; N]> {
     Ok(b)
 }
 
-fn read_list<R: Read>(reader: &mut R, depth: usize) -> Result<Tag> {
+fn read_list<R: Read>(reader: &mut R, depth: usize, order: ByteOrder) -> Result<Tag> {
     let value_type_byte = read_u8_raw(reader)?;
     if TagType::is_out_of_range(value_type_byte) {
         return Err(NbtError::InvalidType(value_type_byte));
     }
     let value_type = TagType::from_byte(value_type_byte).expect("range checked");
-    let len = read_i32(reader)?;
+    let len = read_i32(reader, order)?;
     if len < 0 {
         return Err(NbtError::NegativeLength);
     }
@@ -264,14 +372,18 @@ fn read_list<R: Read>(reader: &mut R, depth: usize) -> Result<Tag> {
 
     let mut list = TagList::new(value_type);
     for _ in 0..len {
-        let item = read_value_at_depth(reader, value_type, depth)?;
+        let item = read_value_at_depth(reader, value_type, depth, order)?;
         // `Add` enforces the type; the reader produced a matching type.
         list.items_mut().push(item);
     }
     Ok(Tag::List(list))
 }
 
-fn read_compound_payload<R: Read>(reader: &mut R, depth: usize) -> Result<TagCompound> {
+fn read_compound_payload<R: Read>(
+    reader: &mut R,
+    depth: usize,
+    order: ByteOrder,
+) -> Result<TagCompound> {
     let mut compound = TagCompound::new();
     loop {
         let type_byte = read_u8_raw(reader)?;
@@ -282,8 +394,8 @@ fn read_compound_payload<R: Read>(reader: &mut R, depth: usize) -> Result<TagCom
             // Substrate throws when ReadValue sees an unknown type.
             return Err(NbtError::InvalidType(type_byte));
         };
-        let name = read_string(reader)?;
-        let value = read_value_at_depth(reader, tag_type, depth)?;
+        let name = read_string_with_order(reader, order)?;
+        let value = read_value_at_depth(reader, tag_type, depth, order)?;
         // `parent[name] = value`: duplicates overwrite in place.
         compound.set(name, value);
     }
@@ -291,7 +403,7 @@ fn read_compound_payload<R: Read>(reader: &mut R, depth: usize) -> Result<TagCom
 
 /// Writes a tag payload for its type.
 pub fn write_tag_value<W: Write>(writer: &mut W, tag: &Tag) -> Result<()> {
-    write_value_at_depth(writer, tag, 0)
+    write_value_at_depth(writer, tag, 0, ByteOrder::Big)
 }
 
 fn check_nesting(tag_type: TagType, depth: usize) -> Result<()> {
@@ -301,63 +413,74 @@ fn check_nesting(tag_type: TagType, depth: usize) -> Result<()> {
     Ok(())
 }
 
-fn write_value_at_depth<W: Write>(writer: &mut W, tag: &Tag, depth: usize) -> Result<()> {
+fn write_value_at_depth<W: Write>(
+    writer: &mut W,
+    tag: &Tag,
+    depth: usize,
+    order: ByteOrder,
+) -> Result<()> {
     check_nesting(tag.tag_type(), depth)?;
     match tag {
         Tag::End => {}
         Tag::Byte(v) => writer.write_all(&[*v])?,
-        Tag::Short(v) => writer.write_all(&v.to_be_bytes())?,
-        Tag::Int(v) => writer.write_all(&v.to_be_bytes())?,
-        Tag::Long(v) => writer.write_all(&v.to_be_bytes())?,
-        Tag::Float(v) => writer.write_all(&v.to_be_bytes())?,
-        Tag::Double(v) => writer.write_all(&v.to_be_bytes())?,
+        Tag::Short(v) => writer.write_all(&order.bytes_i16(*v))?,
+        Tag::Int(v) => writer.write_all(&order.bytes_i32(*v))?,
+        Tag::Long(v) => writer.write_all(&order.bytes_i64(*v))?,
+        Tag::Float(v) => writer.write_all(&order.bytes_f32(*v))?,
+        Tag::Double(v) => writer.write_all(&order.bytes_f64(*v))?,
         Tag::ByteArray(data) => {
-            writer.write_all(&(data.len() as i32).to_be_bytes())?;
+            writer.write_all(&order.bytes_i32(data.len() as i32))?;
             writer.write_all(data)?;
         }
-        Tag::String(s) => write_string(writer, s)?,
+        Tag::String(s) => write_string_with_order(writer, s, order)?,
         Tag::List(list) => {
             if list.is_empty() {
                 // An empty list keeps its declared value type in Substrate.
                 writer.write_all(&[list.value_type() as u8])?;
-                writer.write_all(&0i32.to_be_bytes())?;
+                writer.write_all(&order.bytes_i32(0))?;
             } else {
                 writer.write_all(&[list.value_type() as u8])?;
-                writer.write_all(&(list.len() as i32).to_be_bytes())?;
+                writer.write_all(&order.bytes_i32(list.len() as i32))?;
                 for item in list.items() {
-                    write_value_at_depth(writer, item, depth + 1)?;
+                    write_value_at_depth(writer, item, depth + 1, order)?;
                 }
             }
         }
-        Tag::Compound(compound) => write_compound_payload(writer, compound, depth + 1)?,
+        Tag::Compound(compound) => write_compound_payload(writer, compound, depth + 1, order)?,
         Tag::IntArray(data) => {
-            writer.write_all(&(data.len() as i32).to_be_bytes())?;
+            writer.write_all(&order.bytes_i32(data.len() as i32))?;
             for v in data {
-                writer.write_all(&v.to_be_bytes())?;
+                writer.write_all(&order.bytes_i32(*v))?;
             }
         }
         Tag::LongArray(data) => {
-            writer.write_all(&(data.len() as i32).to_be_bytes())?;
+            writer.write_all(&order.bytes_i32(data.len() as i32))?;
             for v in data {
-                writer.write_all(&v.to_be_bytes())?;
+                writer.write_all(&order.bytes_i64(*v))?;
             }
         }
         Tag::ShortArray(data) => {
-            writer.write_all(&(data.len() as i32).to_be_bytes())?;
+            writer.write_all(&order.bytes_i32(data.len() as i32))?;
             for v in data {
-                writer.write_all(&v.to_be_bytes())?;
+                writer.write_all(&order.bytes_i16(*v))?;
             }
         }
     }
     Ok(())
 }
 
-fn write_named_tag<W: Write>(writer: &mut W, name: &str, tag: &Tag, depth: usize) -> Result<()> {
+fn write_named_tag<W: Write>(
+    writer: &mut W,
+    name: &str,
+    tag: &Tag,
+    depth: usize,
+    order: ByteOrder,
+) -> Result<()> {
     let tag_type = tag.tag_type();
     writer.write_all(&[tag_type as u8])?;
     if tag_type != TagType::End {
-        write_string(writer, name)?;
-        write_value_at_depth(writer, tag, depth)?;
+        write_string_with_order(writer, name, order)?;
+        write_value_at_depth(writer, tag, depth, order)?;
     }
     Ok(())
 }
@@ -366,9 +489,10 @@ fn write_compound_payload<W: Write>(
     writer: &mut W,
     compound: &TagCompound,
     depth: usize,
+    order: ByteOrder,
 ) -> Result<()> {
     for (name, value) in compound.iter() {
-        write_named_tag(writer, name, value, depth)?;
+        write_named_tag(writer, name, value, depth, order)?;
     }
     writer.write_all(&[TagType::End as u8])?;
     Ok(())
@@ -544,6 +668,45 @@ mod tests {
         );
         // Re-reading fails because the length is negative.
         assert!(NbtTree::read_from(&mut &bytes[..]).is_err());
+    }
+
+    #[test]
+    fn explicit_little_endian_round_trip_preserves_values() {
+        let mut root = TagCompound::new();
+        root.add("short", Tag::Short(-2));
+        root.add("int", Tag::Int(0x12345678));
+        root.add("long", Tag::Long(0x0102030405060708));
+        root.add("float", Tag::Float(1.5));
+        root.add("double", Tag::Double(-2.5));
+        root.add("text", Tag::String("基岩".into()));
+        root.add("ints", Tag::IntArray(vec![1, -2]));
+        root.add("longs", Tag::LongArray(vec![3, -4]));
+        let tree = NbtTree::with_root("root", root);
+        let mut bytes = Vec::new();
+        tree.write_to_with_order(&mut bytes, ByteOrder::Little)
+            .unwrap();
+        let parsed =
+            NbtTree::read_from_with_order(&mut bytes.as_slice(), ByteOrder::Little).unwrap();
+        assert_eq!(parsed, tree);
+        assert_ne!(bytes, tree.to_bytes().unwrap());
+    }
+
+    #[test]
+    fn little_endian_strings_and_floats_match_known_bytes() {
+        let bytes = [
+            10, 1, 0, b'r', // compound root named "r"
+            5, 1, 0, b'f', 0, 0, 0xC0, 0x3F, // float 1.5
+            6, 1, 0, b'd', 0, 0, 0, 0, 0, 0, 0xF8, 0xBF, // double -1.5
+            0,
+        ];
+        let tree = NbtTree::read_from_with_order(&mut bytes.as_slice(), ByteOrder::Little).unwrap();
+        let root = tree.root.as_ref().unwrap();
+        assert_eq!(root.get("f"), Some(&Tag::Float(1.5)));
+        assert_eq!(root.get("d"), Some(&Tag::Double(-1.5)));
+        let mut rewritten = Vec::new();
+        tree.write_to_with_order(&mut rewritten, ByteOrder::Little)
+            .unwrap();
+        assert_eq!(rewritten, bytes);
     }
 
     #[test]

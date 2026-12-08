@@ -1,6 +1,6 @@
 # `nbtutil` CLI 参考
 
-`nbtutil` 默认保留旧 NDesk 风格选项和文本输出。本文描述的新增功能均为显式选项，不传时保持原有行为。
+`nbtutil` 默认保留旧 NDesk 风格选项和文本输出。新增格式、备份和输出策略均为显式选项；自本次复测修复起，所有模式的实际失败都返回非零退出码。
 
 ## 文件路径与标签路径
 
@@ -53,6 +53,8 @@ SNBT 支持：
 - `[I;1,2,3]`、`[B;1b,2b]`、`[L;1L]`、`[S;1s]`；
 - 复合标签和同类型列表。
 
+`[F;...]` 和 `[D;...]` 不是当前支持的 NBT 数组类型，解析器会明确报错，不会再静默生成字符串列表；请使用 `[1.5f,2.5f]` 这样的浮点列表。
+
 列表元素必须保持列表声明的类型。文件根和 region chunk 根必须保持 compound。
 
 ## 机器可读 JSON
@@ -81,13 +83,13 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Health' --print --machine-jso
 # 每个标签显示行最多 120 个字符，超出部分变为 ...
 nbtutil --path level.dat --printtree --max-output 120
 
-# 简洁错误输出，并在失败时返回非零退出码
+# 简洁错误输出
 nbtutil --path level.dat --tag-path '$.Data.Player.Health' --set 'bad' --friendly-errors
 ```
 
 `--max-output 0` 表示不截断。截断按 Unicode 字符计数，不影响文件内容。
 
-`--friendly-errors` 和 `--machine-json` 会把文件不存在、路径未匹配、NBT 读取失败和标签路径不存在都视为失败并返回非零退出码。旧兼容模式仍保留“业务失败但退出码为 0”的行为。
+文件不存在、路径未匹配、NBT 读取失败、标签路径不存在和编辑失败在默认文本模式、`--friendly-errors` 与 `--machine-json` 下都会返回非零退出码。`--friendly-errors` 只改变错误文案，不再单独控制退出码。
 
 ## 备份策略
 
@@ -102,14 +104,43 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Health' --set 'bad' --friendl
 
 `none` 是 `never` 的别名。备份失败时不会发布新文件。普通 NBT 和 region 保存使用同一套原子替换逻辑。
 
+## 删除文件
+
+`--delete-file` 删除 `--path` 指定的单个普通文件，并沿用同一套备份策略：
+
+```powershell
+# 默认先创建 test.dat.bak，再删除 test.dat
+nbtutil --path test.dat --delete-file
+
+# 不保留备份地删除
+nbtutil --path test.dat --delete-file --backup never
+
+# 删除并保留带时间戳的备份
+nbtutil --path test.dat --delete-file --backup timestamp --backup-dir backups
+```
+
+通配符、目录和不存在的路径会被拒绝。备份失败时原文件保持不变。该命令不解析 NBT 内容，也不会删除 region chunk 或标签；删除标签仍使用 `--remove`。
+
+## 字节序
+
+独立 NBT 载荷默认按 Java 大端格式读写。处理小端 NBT 时必须显式声明：
+
+```powershell
+nbtutil --path little.nbt --tag-path '$.Data.Value' --print --byte-order little
+nbtutil --path little.nbt --tag-path '$.Data.Value' --set '42' --byte-order little
+nbtutil --path new-little.nbt --create '{Value:42}' --byte-order little
+```
+
+`--byte-order big`（别名 `be`）是默认值，`little`（别名 `le`）用于小端载荷。该选项只改变 NBT 载荷的数值、数组和字符串长度字节序，不会把 Bedrock `level.dat` 的 8 字节头或 LevelDB 容器当作普通 NBT 解析。
+
 ## 退出码
 
 | 退出码 | 含义 |
 |---|---|
-| `0` | 成功；或旧兼容模式下仅出现业务失败 |
-| `1` | 机器模式/友好错误模式下的参数、读取或操作失败 |
+| `0` | 成功 |
+| `1` | 参数、读取、路径或操作失败（包括默认文本模式） |
 | `2` | 选项解析、标签路径或保存失败 |
 
 ## Bedrock
 
-当前版本不支持 Bedrock 小端 NBT 或 LevelDB 世界存档。自动探测会拒绝可识别的 Bedrock `level.dat` 头部和原始小端 NBT，并在读取失败时返回具体原因，避免把文件按大端解析后写坏。由于空名称、全零数值等文件在两种字节序下可能完全同构，自动探测不能保证识别所有小端样本；处理此类文件前应先用其他工具确认格式。原因、改造范围和实施建议见 [Bedrock 小端 NBT 支持评估](bedrock-nbt-assessment.md)。
+当前版本支持显式 `--byte-order little` 读写独立小端 NBT 载荷，但不支持 Bedrock `level.dat` 的 8 字节头部、非 compound 根或 LevelDB 世界存档。默认大端模式仍会拒绝可识别的未压缩或压缩小端 NBT，避免把文件按大端解析后写坏。由于空名称、全零数值等文件在两种字节序下可能完全同构，自动探测不能保证识别所有小端样本；处理此类文件时必须显式选择字节序。格式差异和后续工作见 [Bedrock 小端 NBT 支持评估](bedrock-nbt-assessment.md)。

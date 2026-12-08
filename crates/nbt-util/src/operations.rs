@@ -128,7 +128,7 @@ pub(super) fn can_process(store: &NodeStore, id: NodeId, options: &Options) -> b
         Command::Json => {
             store.is_tag_node(id) || matches!(store.kind(id), NodeKind::NbtFile { .. })
         }
-        Command::None | Command::Help => false,
+        Command::None | Command::Help | Command::DeleteFile => false,
     }
 }
 
@@ -225,7 +225,7 @@ pub(super) fn process(
             file.write_all(json_text.as_bytes())
                 .map_err(|error| OperationError::Message(error.to_string()))
         }
-        Command::None | Command::Help => Err(OperationError::NoCommand),
+        Command::None | Command::Help | Command::DeleteFile => Err(OperationError::NoCommand),
     }
 }
 

@@ -1,3 +1,4 @@
+use nbt_model::format::ByteOrder;
 use nbt_text::{I18n, Key};
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Command {
@@ -11,6 +12,7 @@ pub(super) enum Command {
     Create,
     Merge,
     Json,
+    DeleteFile,
     Help,
 }
 
@@ -25,6 +27,7 @@ pub(super) struct Options {
     pub(super) friendly_errors: bool,
     pub(super) backup: Option<String>,
     pub(super) backup_dir: Option<String>,
+    pub(super) byte_order: ByteOrder,
 }
 
 const OPTION_NAMES: &[&str] = &[
@@ -39,6 +42,7 @@ const OPTION_NAMES: &[&str] = &[
     "remove",
     "create",
     "merge",
+    "delete-file",
     "tag-path",
     "tagpath",
     "machine-json",
@@ -47,6 +51,7 @@ const OPTION_NAMES: &[&str] = &[
     "friendly-errors",
     "backup",
     "backup-dir",
+    "byte-order",
     "help",
 ];
 
@@ -62,6 +67,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
         friendly_errors: false,
         backup: None,
         backup_dir: None,
+        byte_order: ByteOrder::Big,
     };
     let mut current_key: Option<&'static str> = None;
     let mut index = 0;
@@ -147,6 +153,11 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
                 options.command = Command::Remove;
                 current_key = None;
             }
+            "delete-file" => {
+                no_value(inline_value, &name)?;
+                options.command = Command::DeleteFile;
+                current_key = None;
+            }
             "tag-path" | "tagpath" => {
                 let (value, consumed) = required_value(inline_value, args, index, &name)?;
                 index += consumed;
@@ -180,6 +191,20 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
                 let (value, consumed) = required_value(inline_value, args, index, &name)?;
                 index += consumed;
                 options.backup_dir = Some(value);
+            }
+            "byte-order" => {
+                let (value, consumed) = required_value(inline_value, args, index, &name)?;
+                index += consumed;
+                options.byte_order = match value.to_ascii_lowercase().as_str() {
+                    "big" | "be" => ByteOrder::Big,
+                    "little" | "le" => ByteOrder::Little,
+                    _ => {
+                        return Err(OptionError::InvalidValue {
+                            option: name,
+                            value,
+                        })
+                    }
+                };
             }
             "print" => {
                 no_value(inline_value, &name)?;
@@ -261,6 +286,7 @@ pub(super) fn options_valid(options: &Options) -> bool {
     match options.command {
         Command::SetValue | Command::SetList => !options.values.is_empty(),
         Command::Set | Command::Create | Command::Merge => options.values.len() == 1,
+        Command::DeleteFile => options.values.is_empty() && options.tag_path.is_none(),
         _ => true,
     }
 }

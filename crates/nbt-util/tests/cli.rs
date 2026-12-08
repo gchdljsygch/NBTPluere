@@ -269,6 +269,8 @@ fn help_lists_options() {
     assert!(text.contains("-set=SNBT"));
     assert!(text.contains("-machine-json"));
     assert!(text.contains("-backup=MODE"));
+    assert!(text.contains("-byte-order=VALUE"));
+    assert!(text.contains("-delete-file"));
 }
 
 #[test]
@@ -278,7 +280,7 @@ fn missing_path_prints_error_and_usage() {
     let text = stdout(&output);
     assert!(text.contains("Error: You must specify a path"));
     assert!(text.contains("Program Options:"));
-    assert!(output.status.success());
+    assert!(!output.status.success(), "{output:?}");
 }
 
 #[test]
@@ -299,6 +301,7 @@ fn no_command_prints_error() {
     let output = run(dir.path(), &["-path", "test.dat"]);
     let text = stdout(&output);
     assert!(text.contains("Error: No command specified"));
+    assert!(!output.status.success(), "{output:?}");
 }
 
 #[test]
@@ -308,6 +311,7 @@ fn invalid_options_for_command() {
     let output = run(dir.path(), &["-path", "test.dat", "--setvalue="]);
     let text = stdout(&output);
     assert!(text.contains("Error: Invalid options specified for the given command"));
+    assert!(!output.status.success(), "{output:?}");
 }
 
 #[test]
@@ -319,14 +323,116 @@ fn unknown_option_crashes_like_ndesk() {
 }
 
 #[test]
-fn missing_path_yields_zero_nodes() {
+fn missing_path_is_a_failure_in_plain_mode() {
     let dir = TempDir::new("missing");
     let output = run(dir.path(), &["--path", "does-not-exist.dat", "--print"]);
     let text = stdout(&output);
+    assert!(!output.status.success(), "{output:?}");
     assert!(
-        text.contains("Nodes succeeded: 0  Nodes failed: 0"),
+        text.contains("Nodes succeeded: 0  Nodes failed: 1"),
         "output: {text}"
     );
+    assert!(
+        stderr(&output).contains("did not select any nodes"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn delete_file_creates_a_backup_and_reports_machine_result() {
+    let dir = TempDir::new("delete-file");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let original = std::fs::read(&path).unwrap();
+    let output = run(
+        dir.path(),
+        &["--path", "test.dat", "--delete-file", "--machine-json"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["command"], "delete_file");
+    assert_eq!(value["results"][0]["deleted"], true);
+    assert_eq!(value["summary"]["succeeded"], 1);
+    assert!(!path.exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("test.dat.bak")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn delete_file_honors_never_and_timestamp_backup_policies() {
+    let dir = TempDir::new("delete-file-policies");
+    let path = write_fixture(&dir, "never.dat", CompressionType::None);
+    let output = run(
+        dir.path(),
+        &["--path", "never.dat", "--delete-file", "--backup", "never"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(!path.exists());
+    assert!(!dir.path().join("never.dat.bak").exists());
+
+    let path = write_fixture(&dir, "timestamp.dat", CompressionType::None);
+    let original = std::fs::read(&path).unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "timestamp.dat",
+            "--delete-file",
+            "--backup",
+            "timestamp",
+            "--backup-dir",
+            "backups",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(!path.exists());
+    let backups = std::fs::read_dir(dir.path().join("backups"))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(std::fs::read(backups[0].path()).unwrap(), original);
+}
+
+#[test]
+fn delete_file_rejects_wildcards_directories_and_missing_files() {
+    let dir = TempDir::new("delete-file-invalid");
+    write_fixture(&dir, "test.dat", CompressionType::None);
+    let nested = dir.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    for path in ["*.dat", "nested", "missing.dat"] {
+        let output = run(dir.path(), &["--path", path, "--delete-file"]);
+        assert!(!output.status.success(), "{path}: {output:?}");
+        assert!(
+            stderr(&output).contains("existing regular file"),
+            "{path}: {output:?}"
+        );
+    }
+    assert!(dir.path().join("test.dat").exists());
+    assert!(nested.exists());
+}
+
+#[test]
+fn plain_apply_failures_return_nonzero_without_changing_the_file() {
+    let dir = TempDir::new("plain-failure");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let before = std::fs::read(&path).unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--set",
+            "128b",
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(stdout(&output).contains("Nodes failed: 1"), "{output:?}");
+    assert_eq!(std::fs::read(path).unwrap(), before);
 }
 
 #[test]
@@ -879,6 +985,107 @@ fn recognizable_little_endian_nbt_is_rejected_without_writing() {
 }
 
 #[test]
+fn explicit_little_endian_files_round_trip_without_changing_byte_order() {
+    let dir = TempDir::new("little-endian-explicit");
+    let path = dir.path().join("little.nbt");
+    let mut tree = sample_tree();
+    tree.name = "root".into();
+    nbt_format::save_tree_file_with_order(
+        &path,
+        CompressionType::None,
+        &tree,
+        Default::default(),
+        nbt_format::ByteOrder::Little,
+    )
+    .unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "little.nbt",
+            "--tag-path",
+            "$.Level.Health",
+            "--print",
+            "--byte-order",
+            "little",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["results"][0]["value"], 20);
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "little.nbt",
+            "--tag-path",
+            "$.Level.Health",
+            "--set",
+            "42s",
+            "--byte-order",
+            "little",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let (loaded, compression) = nbt_format::compression::load_tree_file_auto_with_order(
+        &path,
+        nbt_format::ByteOrder::Little,
+    )
+    .unwrap();
+    assert_eq!(compression, CompressionType::None);
+    assert_eq!(
+        loaded.root.unwrap().get("Level").and_then(|level| {
+            let Tag::Compound(level) = level else {
+                return None;
+            };
+            level.get("Health").cloned()
+        }),
+        Some(Tag::Short(42))
+    );
+    assert_ne!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn little_endian_create_honors_explicit_byte_order() {
+    let dir = TempDir::new("little-endian-create");
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "new.nbt",
+            "--create",
+            "{Value:16909060}",
+            "--byte-order",
+            "little",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let bytes = nbt_format::decompress_bytes(
+        CompressionType::GZip,
+        &std::fs::read(dir.path().join("new.nbt")).unwrap(),
+    )
+    .unwrap();
+    assert!(bytes
+        .windows(4)
+        .any(|window| window == 16909060i32.to_le_bytes()));
+    assert!(!bytes
+        .windows(4)
+        .any(|window| window == 16909060i32.to_be_bytes()));
+    let (tree, _) = nbt_format::compression::load_tree_file_auto_with_order(
+        dir.path().join("new.nbt"),
+        nbt_format::ByteOrder::Little,
+    )
+    .unwrap();
+    assert_eq!(tree.root.unwrap().get("Value"), Some(&Tag::Int(16909060)));
+}
+
+#[test]
 fn quoted_root_keys_work_with_tag_path_print() {
     let dir = TempDir::new("quoted-root-key");
     let mut root = TagCompound::new();
@@ -899,4 +1106,23 @@ fn quoted_root_keys_work_with_tag_path_print() {
     assert!(output.status.success(), "{output:?}");
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["results"][0]["value"], "ok");
+}
+
+#[test]
+fn unsupported_float_array_snbt_fails_without_creating_a_file() {
+    let dir = TempDir::new("float-array-rejected");
+    for value in ["[F;1.5f]", "[D;]"] {
+        let output = run(
+            dir.path(),
+            &["--path", "new.nbt", "--create", value, "--machine-json"],
+        );
+        assert!(!output.status.success(), "{value}: {output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["ok"], false);
+        assert!(result["results"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("is not supported"));
+        assert!(!dir.path().join("new.nbt").exists());
+    }
 }

@@ -7,7 +7,9 @@ mod operations;
 mod options;
 mod output;
 
-use nbt_model::format::{BackupPolicy, CompressionType, NbtTree, SaveOptions, Tag};
+use nbt_model::format::{
+    delete_file_with_options, BackupPolicy, CompressionType, NbtTree, SaveOptions, Tag,
+};
 use nbt_model::{
     shared_to_tag, tree_to_shared, NbtPathEnumerator, NodeId, NodeKind, NodeStore, TagPath,
 };
@@ -59,7 +61,7 @@ fn run(args: &[String]) -> i32 {
             return print_machine_error("missing_path", i18n.text(Key::CliNeedPath), 1);
         }
         print_usage(i18n, Key::CliNeedPath);
-        return if options.friendly_errors { 1 } else { 0 };
+        return 1;
     };
 
     if options.command == Command::None {
@@ -67,7 +69,7 @@ fn run(args: &[String]) -> i32 {
             return print_machine_error("missing_command", i18n.text(Key::CliNeedCommand), 1);
         }
         print_usage(i18n, Key::CliNeedCommand);
-        return if options.friendly_errors { 1 } else { 0 };
+        return 1;
     }
 
     if !options_valid(&options) {
@@ -76,7 +78,7 @@ fn run(args: &[String]) -> i32 {
             return print_machine_error("invalid_options", message, 1);
         }
         out_line(message);
-        return if options.friendly_errors { 1 } else { 0 };
+        return 1;
     }
 
     let backup = match options.backup.as_deref() {
@@ -102,6 +104,10 @@ fn run(args: &[String]) -> i32 {
         backup_dir: options.backup_dir.as_ref().map(std::path::PathBuf::from),
     };
 
+    if options.command == Command::DeleteFile {
+        return delete_file(path, &options, &save_options, i18n);
+    }
+
     let tag_path = match TagPath::parse(options.tag_path.as_deref().unwrap_or("$")) {
         Ok(path) => path,
         Err(error) => {
@@ -120,6 +126,7 @@ fn run(args: &[String]) -> i32 {
 
     let mut store = NodeStore::new();
     store.set_save_options(save_options);
+    store.set_open_byte_order(options.byte_order);
     let enumerator = NbtPathEnumerator::new(path);
     let (mut targets, path_errors) = enumerator.enumerate_with_errors(&mut store);
     if targets.is_empty()
@@ -131,6 +138,7 @@ fn run(args: &[String]) -> i32 {
         let root = store.add_root(NodeKind::NbtFile {
             path: path.into(),
             compression: CompressionType::GZip,
+            byte_order: options.byte_order,
             tree: tree_to_shared(&tree),
         });
         targets.push(root);
@@ -153,24 +161,17 @@ fn run(args: &[String]) -> i32 {
         }
     }
 
-    if targets.is_empty() {
-        if fail_count == 0 {
-            if options.machine_json {
-                return print_machine_error("no_targets", "the path did not select any nodes", 1);
-            }
-            if options.friendly_errors {
-                eprintln!(
-                    "{}",
-                    i18n.format(
-                        Key::CliFriendlyError,
-                        &[&"the path did not select any nodes"],
-                    )
-                );
-                return 1;
-            }
-        } else if options.friendly_errors {
-            return 1;
+    if targets.is_empty() && fail_count == 0 {
+        let message = "the path did not select any nodes";
+        if options.machine_json {
+            return print_machine_error("no_targets", message, 1);
         }
+        if options.friendly_errors {
+            eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
+        } else {
+            eprintln!("{}", i18n.format(Key::CliReadError, &[&message]));
+        }
+        fail_count = 1;
     }
 
     for target in targets {
@@ -249,10 +250,65 @@ fn run(args: &[String]) -> i32 {
         &options,
         &i18n.format(Key::CliSummary, &[&success_count, &fail_count]),
     );
-    if options.friendly_errors && fail_count > 0 {
+    if fail_count > 0 {
         1
     } else {
         0
+    }
+}
+
+fn delete_file(
+    path: &str,
+    options: &options::Options,
+    save_options: &SaveOptions,
+    i18n: I18n,
+) -> i32 {
+    let valid_path =
+        !path.is_empty() && !path.contains(['*', '?']) && std::path::Path::new(path).is_file();
+    if !valid_path {
+        let message = i18n.text(Key::CliDeleteFileInvalidPath);
+        if options.machine_json {
+            return print_machine_error("invalid_delete_path", message, 1);
+        }
+        if options.friendly_errors {
+            eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
+        } else {
+            eprintln!("{}", i18n.format(Key::CliReadError, &[&message]));
+        }
+        return 1;
+    }
+
+    match delete_file_with_options(path, save_options.clone()) {
+        Ok(()) => {
+            if options.machine_json {
+                out_line(
+                    &json!({
+                        "ok": true,
+                        "command": "delete_file",
+                        "results": [{"path": path, "ok": true, "deleted": true}],
+                        "summary": {"succeeded": 1, "failed": 0},
+                    })
+                    .to_string(),
+                );
+            } else {
+                emit(options, &i18n.format(Key::CliOk, &[&path]));
+                emit(options, &i18n.format(Key::CliSummary, &[&1, &0]));
+            }
+            0
+        }
+        Err(error) => {
+            let message = error.render(i18n);
+            if options.machine_json {
+                return print_machine_error("delete_failed", &message, 1);
+            }
+            if options.friendly_errors {
+                eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
+            } else {
+                eprintln!("{}", i18n.format(Key::CliReadError, &[&message]));
+            }
+            emit(options, &i18n.format(Key::CliSummary, &[&0, &1]));
+            1
+        }
     }
 }
 
@@ -351,6 +407,7 @@ fn command_name(command: Command) -> &'static str {
         Command::Create => "create",
         Command::Merge => "merge",
         Command::Json => "json",
+        Command::DeleteFile => "delete_file",
         Command::Help => "help",
     }
 }

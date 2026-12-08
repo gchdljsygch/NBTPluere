@@ -36,11 +36,11 @@ pub mod tag;
 
 pub use compound::TagCompound;
 pub use compression::{
-    compress_bytes, decompress_bytes, load_tree_file, save_tree_file, save_tree_file_with_options,
-    CompressionType,
+    compress_bytes, decompress_bytes, load_tree_file, load_tree_file_with_order, save_tree_file,
+    save_tree_file_with_options, save_tree_file_with_order, CompressionType,
 };
 pub use error::{NbtError, RegionError, Result};
-pub use io::{read_tag_value, write_tag_value, NbtTree};
+pub use io::{read_tag_value, write_tag_value, ByteOrder, NbtTree};
 pub use region::{RegionCoordinates, RegionFile, RegionKey};
-pub use save::{BackupPolicy, SaveOptions};
+pub use save::{delete_file_with_options, BackupPolicy, SaveOptions};
 pub use tag::{Tag, TagList, TagType};

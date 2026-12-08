@@ -33,11 +33,13 @@ fn print_usage_text(i18n: I18n) {
         ("-remove", Key::CliRemove),
         ("-create=SNBT", Key::CliCreate),
         ("-merge=SNBT", Key::CliMerge),
+        ("-delete-file", Key::CliDeleteFile),
         ("-machine-json", Key::CliMachineJson),
         ("-max-output=VALUE", Key::CliMaxOutput),
         ("-friendly-errors", Key::CliFriendlyErrors),
         ("-backup=MODE", Key::CliBackup),
         ("-backup-dir=VALUE", Key::CliBackupDir),
+        ("-byte-order=VALUE", Key::CliByteOrder),
         ("-help", Key::CliHelp),
     ];
     for (prototype, description) in entries {

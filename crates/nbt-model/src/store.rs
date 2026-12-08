@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use nbt_format::numfmt::{parse_f32, parse_f64, parse_i16, parse_i32, parse_i64, parse_u8};
 use nbt_format::{
-    load_tree_file, save_tree_file_with_options, CompressionType, NbtTree, RegionFile, RegionKey,
-    SaveOptions, Tag, TagType,
+    load_tree_file_with_order, save_tree_file_with_order, ByteOrder, CompressionType, NbtTree,
+    RegionFile, RegionKey, SaveOptions, Tag, TagType,
 };
 
 use crate::registry;
@@ -114,6 +114,7 @@ pub enum NodeKind {
     NbtFile {
         path: PathBuf,
         compression: CompressionType,
+        byte_order: ByteOrder,
         tree: Option<SharedTree>,
     },
     /// `RegionFileDataNode`
@@ -156,6 +157,7 @@ pub struct NodeStore {
     virtual_root_display: String,
     pending_errors: std::collections::VecDeque<StoreError>,
     save_options: SaveOptions,
+    open_byte_order: ByteOrder,
 }
 
 pub struct ExpandSet(pub std::collections::HashMap<String, ExpandSet>);
@@ -176,11 +178,21 @@ impl NodeStore {
             virtual_root_display: String::new(),
             pending_errors: Default::default(),
             save_options: SaveOptions::default(),
+            open_byte_order: ByteOrder::Big,
         }
     }
 
     pub fn set_save_options(&mut self, options: SaveOptions) {
         self.save_options = options;
+    }
+
+    /// Selects the byte order for subsequently opened standalone NBT files.
+    pub fn set_open_byte_order(&mut self, order: ByteOrder) {
+        self.open_byte_order = order;
+    }
+
+    pub fn open_byte_order(&self) -> ByteOrder {
+        self.open_byte_order
     }
 
     // ------------------------------------------------------------------
@@ -297,7 +309,7 @@ impl NodeStore {
                     path: PathBuf::from(path),
                 })
             } else if Path::new(path).is_file() {
-                let created = registry::open_document(path);
+                let created = registry::open_document_with_order(path, self.open_byte_order);
                 if created.is_none() {
                     fail_count += 1;
                 }
@@ -609,17 +621,17 @@ impl NodeStore {
             NodeKind::NbtFile {
                 path,
                 compression,
+                byte_order,
                 tree,
             } => {
                 let shared = match tree {
                     Some(shared) => shared.clone(),
                     None => {
-                        let nbt = load_tree_file(path, *compression).map_err(|e| {
-                            StoreError::ReadFile {
+                        let nbt = load_tree_file_with_order(path, *compression, *byte_order)
+                            .map_err(|e| StoreError::ReadFile {
                                 path: path.clone(),
                                 source: e,
-                            }
-                        })?;
+                            })?;
                         tree_to_shared(&nbt).ok_or_else(|| StoreError::NoFileRoot(path.clone()))?
                     }
                 };
@@ -758,7 +770,10 @@ impl NodeStore {
                         }
                         for file in files {
                             let text = file.to_string_lossy().into_owned();
-                            if let Some(kind) = registry::create_node_for_path(&text) {
+                            if let Some(kind) = registry::create_node_for_path_with_order(
+                                &text,
+                                self.open_byte_order,
+                            ) {
                                 self.alloc(kind, Some(id));
                             }
                         }
@@ -857,13 +872,15 @@ impl NodeStore {
             NodeKind::NbtFile {
                 path,
                 compression,
+                byte_order,
                 tree: Some(tree),
             } => {
-                save_tree_file_with_options(
+                save_tree_file_with_order(
                     path,
                     *compression,
                     &tree_from_shared(tree),
                     save_options,
+                    *byte_order,
                 )
                 .map_err(|error| StoreError::Save {
                     path: path.clone(),

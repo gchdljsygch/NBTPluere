@@ -2,7 +2,7 @@
 //!
 //! * Inputs may be gzip, zlib, deflate or raw.
 use crate::error::{NbtError, Result};
-use crate::io::NbtTree;
+use crate::io::{ByteOrder, NbtTree};
 use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::Compression;
@@ -71,18 +71,27 @@ pub fn compress_bytes(compression: CompressionType, data: &[u8]) -> Result<Vec<u
 
 /// Reads and decompresses the file incrementally, validating the compression trailer.
 pub fn load_tree_file(path: impl AsRef<Path>, compression: CompressionType) -> Result<NbtTree> {
+    load_tree_file_with_order(path, compression, ByteOrder::Big)
+}
+
+/// Loads a standalone NBT payload with an explicit byte order.
+pub fn load_tree_file_with_order(
+    path: impl AsRef<Path>,
+    compression: CompressionType,
+    order: ByteOrder,
+) -> Result<NbtTree> {
     let file = File::open(path)?;
     match compression {
-        CompressionType::None => NbtTree::read_from(&mut BufReader::new(file)),
-        CompressionType::GZip => read_compressed(GzDecoder::new(file)),
-        CompressionType::Zlib => read_compressed(ZlibDecoder::new(file)),
-        CompressionType::Deflate => read_compressed(DeflateDecoder::new(file)),
+        CompressionType::None => NbtTree::read_from_with_order(&mut BufReader::new(file), order),
+        CompressionType::GZip => read_compressed(GzDecoder::new(file), order),
+        CompressionType::Zlib => read_compressed(ZlibDecoder::new(file), order),
+        CompressionType::Deflate => read_compressed(DeflateDecoder::new(file), order),
     }
 }
 
-fn read_compressed(decoder: impl Read) -> Result<NbtTree> {
+fn read_compressed(decoder: impl Read, order: ByteOrder) -> Result<NbtTree> {
     let mut reader = BufReader::new(decoder);
-    let tree = NbtTree::read_from(&mut reader)?;
+    let tree = NbtTree::read_from_with_order(&mut reader, order)?;
     // Read through the trailer even when the root ends on a buffer boundary.
     std::io::copy(&mut reader, &mut std::io::sink())?;
     Ok(tree)
@@ -104,24 +113,35 @@ pub fn save_tree_file_with_options(
     tree: &NbtTree,
     options: crate::SaveOptions,
 ) -> Result<()> {
+    save_tree_file_with_order(path, compression, tree, options, ByteOrder::Big)
+}
+
+/// Atomically saves a standalone NBT payload with an explicit byte order.
+pub fn save_tree_file_with_order(
+    path: impl AsRef<Path>,
+    compression: CompressionType,
+    tree: &NbtTree,
+    options: crate::SaveOptions,
+    order: ByteOrder,
+) -> Result<()> {
     crate::atomic_save::replace_with_options(path.as_ref(), options, |file| {
         let mut output = BufWriter::new(file);
         let level = Compression::default();
         match compression {
-            CompressionType::None => tree.write_to(&mut output)?,
+            CompressionType::None => tree.write_to_with_order(&mut output, order)?,
             CompressionType::GZip => {
                 let mut encoder = GzEncoder::new(&mut output, level);
-                tree.write_to(&mut encoder)?;
+                tree.write_to_with_order(&mut encoder, order)?;
                 encoder.finish()?;
             }
             CompressionType::Zlib => {
                 let mut encoder = ZlibEncoder::new(&mut output, level);
-                tree.write_to(&mut encoder)?;
+                tree.write_to_with_order(&mut encoder, order)?;
                 encoder.finish()?;
             }
             CompressionType::Deflate => {
                 let mut encoder = DeflateEncoder::new(&mut output, level);
-                tree.write_to(&mut encoder)?;
+                tree.write_to_with_order(&mut encoder, order)?;
                 encoder.finish()?;
             }
         }
@@ -131,6 +151,12 @@ pub fn save_tree_file_with_options(
 
 /// Inspect the compression wrapper and root type without parsing the payload.
 pub fn probe_tree_file(path: &Path) -> Result<CompressionType> {
+    probe_tree_file_with_order(path, ByteOrder::Big)
+}
+
+/// Probes the compression wrapper while treating the payload as the selected
+/// byte order. Automatic little-endian detection remains disabled for safety.
+pub fn probe_tree_file_with_order(path: &Path, order: ByteOrder) -> Result<CompressionType> {
     use std::io::BufRead;
     let mut input = BufReader::with_capacity(64 * 1024, File::open(path)?);
     let file_len = input.get_ref().metadata()?.len();
@@ -140,20 +166,20 @@ pub fn probe_tree_file(path: &Path) -> Result<CompressionType> {
         return Err(NbtError::UnsupportedFormat("Bedrock level.dat"));
     }
     if header.starts_with(&[compound]) {
-        if looks_like_little_endian_nbt(header, file_len) {
+        if order == ByteOrder::Big && looks_like_little_endian_nbt(header, file_len) {
             return Err(NbtError::UnsupportedFormat("little-endian NBT"));
         }
         return Ok(CompressionType::None);
     }
     if header.starts_with(&[0x1f, 0x8b]) {
-        return if has_compound_root(GzDecoder::new(input))? {
+        return if has_compound_root(GzDecoder::new(input), order)? {
             Ok(CompressionType::GZip)
         } else {
             Err(NbtError::NoRoot)
         };
     }
     if is_zlib_header(header) {
-        return if has_compound_root(ZlibDecoder::new(input))? {
+        return if has_compound_root(ZlibDecoder::new(input), order)? {
             Ok(CompressionType::Zlib)
         } else {
             Err(NbtError::NoRoot)
@@ -161,19 +187,25 @@ pub fn probe_tree_file(path: &Path) -> Result<CompressionType> {
     }
     // Raw deflate has no magic bytes. It is the final deterministic fallback;
     // malformed input still fails closed instead of being treated as raw NBT.
-    if has_compound_root(DeflateDecoder::new(input))? {
+    if has_compound_root(DeflateDecoder::new(input), order)? {
         return Ok(CompressionType::Deflate);
     }
     Err(NbtError::NoRoot)
 }
 
-fn has_compound_root(mut decoder: impl Read) -> Result<bool> {
-    let mut root = [0u8; 1];
-    match decoder.read_exact(&mut root) {
-        Ok(()) => Ok(root[0] == crate::TagType::Compound as u8),
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(error) => Err(error.into()),
+fn has_compound_root(mut decoder: impl Read, order: ByteOrder) -> Result<bool> {
+    // Enough for the maximum root name plus the first child's type and name.
+    // This keeps probing bounded while allowing endian heuristics on compressed
+    // payloads without decompressing the whole document.
+    let mut header = Vec::new();
+    decoder.by_ref().take(132 * 1024).read_to_end(&mut header)?;
+    if header.first() != Some(&(crate::TagType::Compound as u8)) {
+        return Ok(false);
     }
+    if order == ByteOrder::Big && looks_like_little_endian_nbt(&header, header.len() as u64) {
+        return Err(NbtError::UnsupportedFormat("little-endian NBT"));
+    }
+    Ok(true)
 }
 
 fn is_zlib_header(header: &[u8]) -> bool {
@@ -251,9 +283,20 @@ fn is_plausible_name(bytes: &[u8]) -> bool {
 }
 
 pub fn load_tree_file_auto(path: impl AsRef<Path>) -> Result<(NbtTree, CompressionType)> {
+    load_tree_file_auto_with_order(path, ByteOrder::Big)
+}
+
+/// Auto-detects compression while requiring the caller to select the byte order.
+pub fn load_tree_file_auto_with_order(
+    path: impl AsRef<Path>,
+    order: ByteOrder,
+) -> Result<(NbtTree, CompressionType)> {
     let path = path.as_ref();
-    let compression = probe_tree_file(path)?;
-    Ok((load_tree_file(path, compression)?, compression))
+    let compression = probe_tree_file_with_order(path, order)?;
+    Ok((
+        load_tree_file_with_order(path, compression, order)?,
+        compression,
+    ))
 }
 
 #[cfg(test)]
@@ -354,6 +397,34 @@ mod tests {
             Err(NbtError::UnsupportedFormat("little-endian NBT"))
         ));
         let _ = std::fs::remove_file(large_little_endian);
+    }
+
+    #[test]
+    fn compressed_little_endian_requires_explicit_byte_order() {
+        for compression in [
+            CompressionType::GZip,
+            CompressionType::Zlib,
+            CompressionType::Deflate,
+        ] {
+            let path = temp_file("compressed-little-endian");
+            save_tree_file_with_order(
+                &path,
+                compression,
+                &sample(),
+                Default::default(),
+                ByteOrder::Little,
+            )
+            .unwrap();
+            assert!(matches!(
+                probe_tree_file(&path),
+                Err(NbtError::UnsupportedFormat("little-endian NBT"))
+            ));
+            let (tree, detected) =
+                load_tree_file_auto_with_order(&path, ByteOrder::Little).unwrap();
+            assert_eq!(detected, compression);
+            assert_eq!(tree, sample());
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     #[test]
