@@ -17,3 +17,5 @@ UpgradeLog*.htm
 .DS_Store
 Thumbs.db
 /reference/
+/temp/
+/dist/

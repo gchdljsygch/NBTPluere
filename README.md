@@ -35,7 +35,9 @@ NBTExplorer 是一个开源的 NBT 编辑器，用于查看和编辑 Minecraft �
 │   └── nbt-explorer/        # GUI nbtexplorer（eframe/egui，对应 NBTExplorer WinForms/Mac）
 ├── docs/
 │   ├── rust-port.md         # 架构、行为一致性要点、有意差异、测试说明
-│   └── gui-behavior-spec.md # WinForms 版 GUI 行为规格（Rust GUI 的复刻依据）
+│   ├── gui-behavior-spec.md # WinForms 版 GUI 行为规格（Rust GUI 的复刻依据）
+│   └── windows-installer.md # Windows 安装包生成、覆盖升级与卸载
+├── installer/               # Inno Setup 安装器与 Windows 打包脚本
 ├── reference/               # 参考实现，不参与构建
 │   ├── README.md            # 参考实现说明与本仓库布局差异
 │   └── csharp/              # 原 C# 解决方案（NBTExplorer / NBTModel / NBTUtil / WiX 安装器）
@@ -63,6 +65,22 @@ cargo build --release
 
 `nbtutil` 的 NDesk 风格选项、输出文本与退出码尽量与原版一致，细节见 [docs/rust-port.md](docs/rust-port.md)。
 
+## Windows 安装包
+
+安装器使用 Inno Setup，需在 Windows 上安装 [Inno Setup](https://jrsoftware.org/isdl.php) 6.5 或更高版本：
+
+```powershell
+winget install --id JRSoftware.InnoSetup -e
+
+# 构建 Release 并生成安装包与 SHA-256 校验文件
+.\installer\build-windows.ps1
+
+# 已执行 cargo build --release 时，可跳过重复构建
+.\installer\build-windows.ps1 -SkipBuild
+```
+
+产物位于 `dist\NBTExplorer-<版本>-win64-setup.exe`。安装器包含 GUI、命令行工具、文档和许可证，支持简体中文与英文界面。重复运行同名产品的新版本安装包会覆盖升级旧安装，并保留 `%APPDATA%\NBTExplorer` 中的用户设置；卸载只删除程序文件，不删除用户设置。详细说明见 [docs/windows-installer.md](docs/windows-installer.md)。
+
 ## 测试
 
 ```powershell
@@ -79,6 +97,7 @@ cargo test -p nbt-explorer # 十六进制/文本转换
 
 * [docs/rust-port.md](docs/rust-port.md) —— 工作区结构、行为一致性要点、有意差异、测试与已知限制
 * [docs/gui-behavior-spec.md](docs/gui-behavior-spec.md) —— WinForms 版 GUI 行为规格
+* [docs/windows-installer.md](docs/windows-installer.md) —— Windows 安装包生成、覆盖升级与卸载
 * [reference/README.md](reference/README.md) —— C# 参考实现的定位、目录说明与布局差异
 * [reference/csharp/README.md](reference/csharp/README.md) —— 上游 README（格式支持与系统要求）
 
