@@ -35,6 +35,7 @@ fn print_usage_text(i18n: I18n) {
         ("-merge=SNBT", Key::CliMerge),
         ("-delete-file", Key::CliDeleteFile),
         ("-machine-json", Key::CliMachineJson),
+        ("-agent", Key::CliAgent),
         ("-max-output=VALUE", Key::CliMaxOutput),
         ("-friendly-errors", Key::CliFriendlyErrors),
         ("-backup=MODE", Key::CliBackup),

@@ -279,6 +279,7 @@ define_keys! {
     CliDeleteFile => "Delete the selected file after applying the backup policy",
     CliDeleteFileInvalidPath => "delete-file requires one existing regular file path without wildcards",
     CliMachineJson => "Write one machine-readable JSON result to stdout",
+    CliAgent => "Write agent JSON with a typed full-tree snapshot for each successful result",
     CliMaxOutput => "Limit rendered tag output to VALUE characters (0 means unlimited)",
     CliFriendlyErrors => "Print concise errors on failure",
     CliBackup => "Backup mode: bak (default), timestamp, or never",

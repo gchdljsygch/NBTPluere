@@ -1249,3 +1249,244 @@ fn unsupported_float_array_snbt_fails_without_creating_a_file() {
         assert!(!dir.path().join("new.nbt").exists());
     }
 }
+
+#[test]
+fn agent_print_returns_typed_full_document_tree() {
+    let dir = TempDir::new("agent-print");
+    write_fixture(&dir, "test.dat", CompressionType::GZip);
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--print",
+            "--agent",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(stderr(&output).is_empty(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["mode"], "agent");
+    assert_eq!(value["command"], "print");
+    assert_eq!(value["results"][0]["type"], "short");
+    assert_eq!(value["results"][0]["value"], 20);
+
+    let tree = &value["results"][0]["tree"];
+    assert_eq!(tree["name"], "root");
+    assert_eq!(tree["type"], "compound");
+    let children = tree["children"].as_array().unwrap();
+    let level_name = children
+        .iter()
+        .find(|node| node["name"] == "LevelName")
+        .unwrap();
+    assert_eq!(level_name["type"], "string");
+    assert_eq!(level_name["value"], "Test World");
+    let level = children
+        .iter()
+        .find(|node| node["name"] == "Level")
+        .unwrap();
+    let health = level["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == "Health")
+        .unwrap();
+    assert_eq!(health["type"], "short");
+    assert_eq!(health["value"], 20);
+    let nums = level["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == "Nums")
+        .unwrap();
+    assert_eq!(nums["type"], "list");
+    assert_eq!(nums["element_type"], "int");
+    assert_eq!(nums["children"][0]["name"], "0");
+    assert_eq!(nums["children"][1]["value"], 2);
+    let bytes = level["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == "Bytes")
+        .unwrap();
+    assert_eq!(bytes["type"], "byte_array");
+    assert_eq!(bytes["value"], serde_json::json!([1, 2, 3]));
+}
+
+#[test]
+fn agent_edit_echoes_the_saved_full_tree_even_for_a_nested_target() {
+    let dir = TempDir::new("agent-edit");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat/Level/Health",
+            "--setvalue",
+            "42",
+            "--agent",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = &value["results"][0];
+    assert!(result["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("/test.dat/Level/Health"));
+    assert_eq!(result["validated"], true);
+    assert_eq!(result["value"], 42);
+    let level = result["tree"]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == "Level")
+        .unwrap();
+    assert_eq!(
+        level["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["name"] == "Health")
+            .unwrap()["value"],
+        42
+    );
+    assert!(result["tree"]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["name"] == "LevelName"));
+
+    let loaded = nbt_format::load_tree_file(path, CompressionType::GZip).unwrap();
+    assert_eq!(
+        loaded.root.unwrap().get("Level").and_then(|level| {
+            let Tag::Compound(level) = level else {
+                return None;
+            };
+            level.get("Health").cloned()
+        }),
+        Some(Tag::Short(42))
+    );
+}
+
+#[test]
+fn agent_failures_remain_structured_without_uncommitted_tree_echo() {
+    let dir = TempDir::new("agent-failure");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let before = std::fs::read(&path).unwrap();
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--set",
+            "128b",
+            "--agent",
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(stderr(&output).is_empty(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["summary"]["failed"], 1);
+    assert!(value["results"][0]["error"].is_string());
+    assert!(value["results"][0].get("tree").is_none());
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn agent_remove_and_create_echo_the_resulting_document_tree() {
+    let dir = TempDir::new("agent-remove-create");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--remove",
+            "--agent",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = &value["results"][0];
+    assert_eq!(result["removed"], true);
+    let level = result["tree"]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == "Level")
+        .unwrap();
+    assert!(!level["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["name"] == "Health"));
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "new.dat",
+            "--create",
+            "{LevelName:\"New World\"}",
+            "--agent",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tree = &value["results"][0]["tree"];
+    assert_eq!(tree["type"], "compound");
+    assert_eq!(tree["children"][0]["name"], "LevelName");
+    assert_eq!(tree["children"][0]["value"], "New World");
+    assert!(dir.path().join("new.dat").is_file());
+    assert!(path.is_file());
+}
+
+#[test]
+fn agent_option_errors_are_single_json_objects() {
+    let dir = TempDir::new("agent-option-error");
+    let output = run(dir.path(), &["--agent", "--bogus"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(stderr(&output).is_empty(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["mode"], "agent");
+    assert_eq!(value["error"]["code"], "invalid_options");
+}
+
+#[test]
+fn agent_mode_is_opt_in_and_help_lists_it() {
+    let dir = TempDir::new("agent-compat");
+    write_fixture(&dir, "test.dat", CompressionType::GZip);
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--print",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(value.get("mode").is_none());
+    assert!(value["results"][0].get("tree").is_none());
+
+    let output = run(dir.path(), &["--help"]);
+    assert!(stdout(&output).contains("-agent"), "{output:?}");
+}

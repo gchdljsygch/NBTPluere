@@ -29,16 +29,26 @@ fn main() {
 
 fn run(args: &[String]) -> i32 {
     let i18n = I18n::default();
-    let machine_requested = args
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "--machine-json" | "--json-machine"));
+    let agent_requested = args.iter().any(|arg| {
+        let name = arg.trim_start_matches('-').trim_start_matches('/');
+        matches!(name.split(['=', ':']).next(), Some("agent"))
+    });
+    let machine_requested = agent_requested
+        || args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--machine-json" | "--json-machine"));
     let friendly_requested = args.iter().any(|arg| arg == "--friendly-errors");
     let options = match parse_options(args) {
         Ok(options) => options,
         Err(error) => {
             let message = error.render(i18n);
             if machine_requested {
-                return print_machine_error("invalid_options", &message, 2);
+                return print_machine_error_with_agent(
+                    agent_requested,
+                    "invalid_options",
+                    &message,
+                    2,
+                );
             }
             if friendly_requested {
                 eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
@@ -51,7 +61,9 @@ fn run(args: &[String]) -> i32 {
 
     if options.command == Command::Help {
         if options.machine_json {
-            out_line(&json!({"ok": true, "command": "help"}).to_string());
+            let mut result = json!({"ok": true, "command": "help"});
+            add_agent_mode(&mut result, options.agent);
+            out_line(&result.to_string());
         } else {
             print_help(i18n);
         }
@@ -60,7 +72,12 @@ fn run(args: &[String]) -> i32 {
 
     let Some(path) = options.path.as_deref() else {
         if options.machine_json {
-            return print_machine_error("missing_path", i18n.text(Key::CliNeedPath), 1);
+            return print_machine_error_for_options(
+                &options,
+                "missing_path",
+                i18n.text(Key::CliNeedPath),
+                1,
+            );
         }
         print_usage(i18n, Key::CliNeedPath);
         return 1;
@@ -68,7 +85,12 @@ fn run(args: &[String]) -> i32 {
 
     if options.command == Command::None {
         if options.machine_json {
-            return print_machine_error("missing_command", i18n.text(Key::CliNeedCommand), 1);
+            return print_machine_error_for_options(
+                &options,
+                "missing_command",
+                i18n.text(Key::CliNeedCommand),
+                1,
+            );
         }
         print_usage(i18n, Key::CliNeedCommand);
         return 1;
@@ -77,7 +99,7 @@ fn run(args: &[String]) -> i32 {
     if !options_valid(&options) {
         let message = i18n.text(Key::CliInvalidOptions);
         if options.machine_json {
-            return print_machine_error("invalid_options", message, 1);
+            return print_machine_error_for_options(&options, "invalid_options", message, 1);
         }
         out_line(message);
         return 1;
@@ -89,7 +111,7 @@ fn run(args: &[String]) -> i32 {
             Err(()) => {
                 let error = i18n.format(Key::CliInvalidBackup, &[&value]);
                 if options.machine_json {
-                    return print_machine_error("invalid_backup", &error, 1);
+                    return print_machine_error_for_options(&options, "invalid_backup", &error, 1);
                 }
                 if options.friendly_errors {
                     eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&error]));
@@ -115,7 +137,7 @@ fn run(args: &[String]) -> i32 {
         Err(error) => {
             let message = i18n.format(Key::CliInvalidTagPath, &[&error.to_string()]);
             if options.machine_json {
-                return print_machine_error("invalid_tag_path", &message, 1);
+                return print_machine_error_for_options(&options, "invalid_tag_path", &message, 1);
             }
             if options.friendly_errors {
                 eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
@@ -166,7 +188,7 @@ fn run(args: &[String]) -> i32 {
     if targets.is_empty() && fail_count == 0 {
         let message = "the path did not select any nodes";
         if options.machine_json {
-            return print_machine_error("no_targets", message, 1);
+            return print_machine_error_for_options(&options, "no_targets", message, 1);
         }
         if options.friendly_errors {
             eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
@@ -235,7 +257,7 @@ fn run(args: &[String]) -> i32 {
         if let Err(error) = store.save(root) {
             let message = error.render(i18n);
             if options.machine_json {
-                return print_machine_error("save_failed", &message, 2);
+                return print_machine_error_for_options(&options, "save_failed", &message, 2);
             }
             if options.friendly_errors {
                 eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
@@ -254,21 +276,23 @@ fn run(args: &[String]) -> i32 {
                 result["validated"] = json!(true);
             }
             add_machine_value(&mut result, &store, target, &tag_path, &options);
+            if options.agent {
+                add_agent_tree(&mut result, &store, target);
+            }
             results.push(result);
         }
     }
 
     if options.machine_json {
         let ok = machine_fail == 0;
-        out_line(
-            &json!({
-                "ok": ok,
-                "command": command_name(options.command),
-                "results": results,
-                "summary": {"succeeded": machine_success, "failed": machine_fail},
-            })
-            .to_string(),
-        );
+        let mut result = json!({
+            "ok": ok,
+            "command": command_name(options.command),
+            "results": results,
+            "summary": {"succeeded": machine_success, "failed": machine_fail},
+        });
+        add_agent_mode(&mut result, options.agent);
+        out_line(&result.to_string());
         return if ok { 0 } else { 1 };
     }
 
@@ -294,7 +318,7 @@ fn delete_file(
     if !valid_path {
         let message = i18n.text(Key::CliDeleteFileInvalidPath);
         if options.machine_json {
-            return print_machine_error("invalid_delete_path", message, 1);
+            return print_machine_error_for_options(&options, "invalid_delete_path", message, 1);
         }
         if options.friendly_errors {
             eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
@@ -307,15 +331,14 @@ fn delete_file(
     match delete_file_with_options(path, save_options.clone()) {
         Ok(()) => {
             if options.machine_json {
-                out_line(
-                    &json!({
-                        "ok": true,
-                        "command": "delete_file",
-                        "results": [{"path": path, "ok": true, "deleted": true}],
-                        "summary": {"succeeded": 1, "failed": 0},
-                    })
-                    .to_string(),
-                );
+                let mut result = json!({
+                    "ok": true,
+                    "command": "delete_file",
+                    "results": [{"path": path, "ok": true, "deleted": true}],
+                    "summary": {"succeeded": 1, "failed": 0},
+                });
+                add_agent_mode(&mut result, options.agent);
+                out_line(&result.to_string());
             } else {
                 emit(options, &i18n.format(Key::CliOk, &[&path]));
                 emit(options, &i18n.format(Key::CliSummary, &[&1, &0]));
@@ -325,7 +348,7 @@ fn delete_file(
         Err(error) => {
             let message = error.render(i18n);
             if options.machine_json {
-                return print_machine_error("delete_failed", &message, 1);
+                return print_machine_error_for_options(&options, "delete_failed", &message, 1);
             }
             if options.friendly_errors {
                 eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
@@ -341,6 +364,94 @@ fn delete_file(
 fn emit(options: &options::Options, text: &str) {
     if !options.machine_json {
         out_line(text);
+    }
+}
+
+fn add_agent_mode(result: &mut Value, agent: bool) {
+    if agent {
+        result["mode"] = json!("agent");
+    }
+}
+
+fn add_agent_tree(result: &mut Value, store: &NodeStore, target: NodeId) {
+    let document = document_root_node(store, target);
+    let Some(root) = store.document_root_tag(document) else {
+        return;
+    };
+    let name = match store.kind(document) {
+        NodeKind::NbtFile {
+            tree: Some(tree), ..
+        }
+        | NodeKind::RegionChunk {
+            tree: Some(tree), ..
+        } => tree.name.clone(),
+        _ => String::new(),
+    };
+    result["tree_path"] = json!(store.node_path(document));
+    result["tree"] = tag_to_structured_node(&shared_to_tag(&root), &name);
+}
+
+fn document_root_node(store: &NodeStore, target: NodeId) -> NodeId {
+    let mut current = target;
+    loop {
+        if matches!(
+            store.kind(current),
+            NodeKind::NbtFile { .. } | NodeKind::RegionChunk { .. }
+        ) {
+            return current;
+        }
+        match store.parent(current) {
+            Some(parent) => current = parent,
+            None => return current,
+        }
+    }
+}
+
+fn tag_to_structured_node(tag: &Tag, name: &str) -> Value {
+    match tag {
+        Tag::Compound(compound) => json!({
+            "name": name,
+            "type": "compound",
+            "children": compound
+                .iter()
+                .map(|(key, value)| tag_to_structured_node(value, key))
+                .collect::<Vec<_>>(),
+        }),
+        Tag::List(list) => json!({
+            "name": name,
+            "type": "list",
+            "element_type": tag_type_value_name(list.value_type()),
+            "children": list
+                .items()
+                .iter()
+                .enumerate()
+                .map(|(index, value)| tag_to_structured_node(value, &index.to_string()))
+                .collect::<Vec<_>>(),
+        }),
+        _ => json!({
+            "name": name,
+            "type": tag_type_name(tag),
+            "value": tag_to_json(tag),
+        }),
+    }
+}
+
+fn tag_type_value_name(tag_type: nbt_model::TagType) -> &'static str {
+    match tag_type {
+        nbt_model::TagType::End => "end",
+        nbt_model::TagType::Byte => "byte",
+        nbt_model::TagType::Short => "short",
+        nbt_model::TagType::Int => "int",
+        nbt_model::TagType::Long => "long",
+        nbt_model::TagType::Float => "float",
+        nbt_model::TagType::Double => "double",
+        nbt_model::TagType::ByteArray => "byte_array",
+        nbt_model::TagType::String => "string",
+        nbt_model::TagType::List => "list",
+        nbt_model::TagType::Compound => "compound",
+        nbt_model::TagType::IntArray => "int_array",
+        nbt_model::TagType::LongArray => "long_array",
+        nbt_model::TagType::ShortArray => "short_array",
     }
 }
 
@@ -438,14 +549,22 @@ fn command_name(command: Command) -> &'static str {
     }
 }
 
-fn print_machine_error(code: &str, message: &str, exit_code: i32) -> i32 {
-    out_line(
-        &json!({
-            "ok": false,
-            "error": {"code": code, "message": message},
-        })
-        .to_string(),
-    );
+fn print_machine_error_for_options(
+    options: &options::Options,
+    code: &str,
+    message: &str,
+    exit_code: i32,
+) -> i32 {
+    print_machine_error_with_agent(options.agent, code, message, exit_code)
+}
+
+fn print_machine_error_with_agent(agent: bool, code: &str, message: &str, exit_code: i32) -> i32 {
+    let mut result = json!({
+        "ok": false,
+        "error": {"code": code, "message": message},
+    });
+    add_agent_mode(&mut result, agent);
+    out_line(&result.to_string());
     exit_code
 }
 

@@ -23,6 +23,7 @@ pub(super) struct Options {
     pub(super) show_types: bool,
     pub(super) tag_path: Option<String>,
     pub(super) machine_json: bool,
+    pub(super) agent: bool,
     pub(super) max_output: Option<usize>,
     pub(super) friendly_errors: bool,
     pub(super) backup: Option<String>,
@@ -47,6 +48,7 @@ const OPTION_NAMES: &[&str] = &[
     "tagpath",
     "machine-json",
     "json-machine",
+    "agent",
     "max-output",
     "friendly-errors",
     "backup",
@@ -63,6 +65,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
         show_types: false,
         tag_path: None,
         machine_json: false,
+        agent: false,
         max_output: None,
         friendly_errors: false,
         backup: None,
@@ -165,6 +168,11 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
             }
             "machine-json" | "json-machine" => {
                 no_value(inline_value, &name)?;
+                options.machine_json = true;
+            }
+            "agent" => {
+                no_value(inline_value, &name)?;
+                options.agent = true;
                 options.machine_json = true;
             }
             "max-output" => {

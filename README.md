@@ -76,6 +76,7 @@ cargo build --release
 
 # 新增：机器 JSON、输出截断、友好错误和备份策略
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --print --machine-json
+.\target\release\nbtutil.exe --path level.dat/Data/Player/Health --setvalue 20 --agent
 .\target\release\nbtutil.exe --path level.dat --printtree --max-output 120 --friendly-errors
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --set '20s' --backup timestamp
 

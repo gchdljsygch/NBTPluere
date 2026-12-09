@@ -86,6 +86,58 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Health' --print --machine-jso
 - 参数、标签路径、读取或操作失败时返回 `{"ok":false,...}`，进程退出码非零；读取失败会在 `results[].error` 中保留具体原因。
 - `--json-machine` 是 `--machine-json` 的别名。
 
+## Agent 结构化返回与整树回显
+
+`--agent` 隐含 `--machine-json`，用于让自动化 agent 直接消费命令结果。标准输出仍然只有一条 JSON，不输出人类可读的进度、`OK` 或汇总；失败时退出码与 `--machine-json` 一致。
+
+```powershell
+# 读取选中值，同时返回整个 NBT 文件的类型化树
+nbtutil --path level.dat --tag-path '$.Data.Player.Health' --print --agent
+
+# 修改成功后返回保存后的整棵树；即使 --path 指向嵌套标签，树根仍是整个文件
+nbtutil --path level.dat/Data/Player/Health --setvalue 20 --agent
+
+# 删除标签后返回不含该标签的整棵树
+nbtutil --path level.dat --tag-path '$.Data.Player.OldTag' --remove --agent
+```
+
+Agent 成功响应示例（节选）：
+
+```json
+{
+  "ok": true,
+  "mode": "agent",
+  "command": "setvalue",
+  "results": [
+    {
+      "path": "/level.dat/Data/Player/Health",
+      "ok": true,
+      "validated": true,
+      "type": "short",
+      "value": 20,
+      "tree_path": "/level.dat",
+      "tree": {
+        "name": "",
+        "type": "compound",
+        "children": [
+          {"name": "Data", "type": "compound", "children": []}
+        ]
+      }
+    }
+  ],
+  "summary": {"succeeded": 1, "failed": 0}
+}
+```
+
+整树约定：
+
+- `tree_path` 是返回树对应的文件或 region chunk 路径；`tree` 始终从该文档根开始，而不是只返回 `--tag-path` 选中的子树。
+- 每个节点都有 `name` 和 `type`。标量与 primitive array 使用 `value`；compound 使用 `children`；list 额外包含 `element_type`，其子节点名称是字符串形式的索引。
+- `byte` 和字节数组按有符号数值输出；非有限浮点数输出为字符串，与 `--machine-json` 一致。
+- 编辑结果中的树在保存和即时校验成功后生成，不受 `--max-output` 截断影响。编辑失败时不返回 `tree`，避免把未提交的内存状态误认为文件内容。
+- 通配符或目录选中多个目标时，每个成功结果分别附带自己的树。`--delete-file` 没有 NBT 树，只返回 `deleted:true`。
+- 不带 `--agent` 的 `--machine-json` 保持原有响应结构，不添加 `mode` 或 `tree` 字段。
+
 ## 输出与错误策略
 
 ```powershell
