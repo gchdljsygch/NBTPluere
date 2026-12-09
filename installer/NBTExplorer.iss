@@ -1,5 +1,13 @@
 #ifndef MyAppVersion
-  #error MyAppVersion must be set by build-windows.ps1 (/DMyAppVersion=x.y.z)
+  #error MyAppVersion must be set by cargo xtask dist (/DMyAppVersion=x.y.z)
+#endif
+
+#ifndef MyAppBinaryDir
+  #define MyAppBinaryDir "..\target\release"
+#endif
+
+#ifndef MyAppOutputDir
+  #define MyAppOutputDir "..\dist"
 #endif
 
 #define MyAppName "NBTExplorer"
@@ -29,7 +37,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 LicenseFile=..\LICENSE.txt
-OutputDir=..\dist
+OutputDir={#MyAppOutputDir}
 OutputBaseFilename=NBTExplorer-{#MyAppVersion}-win64-setup
 SetupIconFile=NBTExplorer.ico
 UninstallDisplayIcon={app}\NBTExplorer.ico
@@ -50,8 +58,8 @@ Name: "chinesesimplified"; MessagesFile: "Languages\ChineseSimplified.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 
 [Files]
-Source: "..\target\release\nbtexplorer.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\nbtutil.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyAppBinaryDir}\nbtexplorer.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyAppBinaryDir}\nbtutil.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "NBTExplorer.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion

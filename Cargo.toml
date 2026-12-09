@@ -6,6 +6,14 @@ members = [
     "crates/nbt-model",
     "crates/nbt-util",
     "crates/nbt-explorer",
+    "crates/xtask",
+]
+default-members = [
+    "crates/nbt-text",
+    "crates/nbt-format",
+    "crates/nbt-model",
+    "crates/nbt-util",
+    "crates/nbt-explorer",
 ]
 
 [workspace.package]

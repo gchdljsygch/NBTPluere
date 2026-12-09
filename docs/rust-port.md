@@ -22,6 +22,7 @@
 | `nbt-model` | `crates/nbt-model` | 节点树（`DataNode`）、容器、能力位、路径、搜索规则、文件类型注册表、自然排序 | `NBTModel` |
 | `nbt-util` | `crates/nbt-util` | 命令行工具 `nbtutil` | `NBTUtil` |
 | `nbt-explorer` | `crates/nbt-explorer` | GUI `nbtexplorer`（eframe/egui） | `NBTExplorer`（WinForms）+ `NBTExplorer.Mac` |
+| `xtask` | `crates/xtask` | 跨平台 Release 构建、安装器打包与校验和生成 | 无 |
 
 ## 构建与运行
 

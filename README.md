@@ -32,14 +32,16 @@ NBTExplorer 是一个开源的 NBT 编辑器，用于查看和编辑 Minecraft �
 │   ├── nbt-format/          # NBT 标签模型、读写、压缩、region、JSON（对应 Substrate）
 │   ├── nbt-model/           # 节点树、容器、能力位、搜索规则、文件类型注册表（对应 NBTModel）
 │   ├── nbt-util/            # 命令行工具 nbtutil（对应 NBTUtil）
-│   └── nbt-explorer/        # GUI nbtexplorer（eframe/egui，对应 NBTExplorer WinForms/Mac）
+│   ├── nbt-explorer/        # GUI nbtexplorer（eframe/egui，对应 NBTExplorer WinForms/Mac）
+│   └── xtask/               # 跨平台 Release 构建与安装器打包工具
 ├── docs/
 │   ├── rust-port.md         # 架构、行为一致性要点、有意差异、测试说明
 │   ├── gui-behavior-spec.md # WinForms 版 GUI 行为规格（Rust GUI 的复刻依据）
 │   ├── cli.md               # nbtutil 完整 CLI、SNBT、标签路径与机器 JSON 参考
 │   ├── bedrock-nbt-assessment.md # Bedrock 小端 NBT/LevelDB 支持评估
+│   ├── cross-platform-installers.md # 统一跨平台构建、产物矩阵与安装说明
 │   └── windows-installer.md # Windows 安装包生成、覆盖升级与卸载
-├── installer/               # Inno Setup 安装器与 Windows 打包脚本
+├── installer/               # 跨平台打包入口、Inno Setup 与 Linux 桌面集成
 ├── reference/               # 参考实现，不参与构建
 │   ├── README.md            # 参考实现说明与本仓库布局差异
 │   └── csharp/              # 原 C# 解决方案（NBTExplorer / NBTModel / NBTUtil / WiX 安装器）
@@ -89,21 +91,30 @@ cargo build --release
 
 `nbtutil` 默认保留原 NDesk 风格选项和输出文本；备份和输出策略为显式 opt-in，字节序默认自动识别。文件不存在、路径未匹配和编辑失败在默认模式下也会返回非零退出码。完整 CLI 参考见 [docs/cli.md](docs/cli.md)，行为一致性说明见 [docs/rust-port.md](docs/rust-port.md)。独立小端 NBT 默认自动识别，也可通过 `--byte-order little` 显式读写；列表和数组支持负索引，`LongArray[5]` 可直接编辑，每次单文件修改保存前都会执行即时校验。Bedrock `level.dat` 头部和 LevelDB 世界存档仍不受支持，评估见 [docs/bedrock-nbt-assessment.md](docs/bedrock-nbt-assessment.md)。
 
-## Windows 安装包
+## 跨平台安装包
 
-安装器使用 Inno Setup，需在 Windows 上安装 [Inno Setup](https://jrsoftware.org/isdl.php) 6.5 或更高版本：
+统一使用 `cargo xtask dist` 构建 Release 二进制并生成当前平台的安装/分发产物：
 
-```powershell
-winget install --id JRSoftware.InnoSetup -e
+```sh
+# 检查当前平台的打包工具
+cargo xtask doctor
 
-# 构建 Release 并生成安装包与 SHA-256 校验文件
-.\installer\build-windows.ps1
+# 构建并生成当前平台全部默认格式
+cargo xtask dist
 
-# 已执行 cargo build --release 时，可跳过重复构建
-.\installer\build-windows.ps1 -SkipBuild
+# 复用已有 Release 二进制
+cargo xtask dist --skip-build
 ```
 
-产物位于 `dist\NBTExplorer-<版本>-win64-setup.exe`。安装器包含 GUI、命令行工具、文档和许可证，支持简体中文与英文界面。重复运行同名产品的新版本安装包会覆盖升级旧安装，并保留 `%APPDATA%\NBTExplorer` 中的用户设置；卸载只删除程序文件，不删除用户设置。详细说明见 [docs/windows-installer.md](docs/windows-installer.md)。
+默认产物矩阵：
+
+* Windows x64：Inno Setup `NBTExplorer-<版本>-win64-setup.exe`
+* Linux x86_64 / aarch64：便携 `.tar.gz` 与 `.deb`
+* macOS x86_64 / arm64：`.app.tar.gz` 与 `.dmg`
+
+产物输出到 `dist/`，并为每个文件生成 `.sha256` 校验文件及汇总文件 `SHA256SUMS`。Windows 旧入口 `.\installer\build-windows.ps1` 保持兼容；Linux/macOS 也可使用 `sh installer/build.sh`。
+
+Windows 安装器支持简体中文与英文界面，覆盖升级时保留 `%APPDATA%\NBTExplorer` 用户设置。完整命令、平台依赖、安装步骤和 CI 发布说明见 [docs/cross-platform-installers.md](docs/cross-platform-installers.md)，Windows 细节见 [docs/windows-installer.md](docs/windows-installer.md)。
 
 ## 测试
 
@@ -113,6 +124,7 @@ cargo test -p nbt-format   # NBT 读写、.NET 顺序、压缩、region、JSON�
 cargo test -p nbt-model    # 节点模型、编辑/保存、region chunk、搜索、替换
 cargo test -p nbt-util     # CLI 端到端（旧命令、SNBT、标签路径、机器 JSON、备份与输出策略）
 cargo test -p nbt-explorer # 十六进制/文本转换
+cargo test -p xtask         # 跨平台打包工具与产物元数据测试
 ```
 
 用例清单与快速生成测试数据的示例程序（`crates/nbt-util/examples/`）见 [docs/rust-port.md](docs/rust-port.md#测试)。
@@ -123,6 +135,7 @@ cargo test -p nbt-explorer # 十六进制/文本转换
 * [docs/gui-behavior-spec.md](docs/gui-behavior-spec.md) —— WinForms 版 GUI 行为规格
 * [docs/cli.md](docs/cli.md) —— `nbtutil` CLI、SNBT、标签路径、机器 JSON、备份与输出策略
 * [docs/bedrock-nbt-assessment.md](docs/bedrock-nbt-assessment.md) —— Bedrock 小端 NBT/LevelDB 支持评估
+* [docs/cross-platform-installers.md](docs/cross-platform-installers.md) —— 统一跨平台构建、产物矩阵、安装与 CI 发布
 * [docs/windows-installer.md](docs/windows-installer.md) —— Windows 安装包生成、覆盖升级与卸载
 * [reference/README.md](reference/README.md) —— C# 参考实现的定位、目录说明与布局差异
 * [reference/csharp/README.md](reference/csharp/README.md) —— 上游 README（格式支持与系统要求）

@@ -4,3 +4,6 @@
 # such machines.  Remove this file if your network does not need it.
 [http]
 check-revoke = false
+
+[alias]
+xtask = "run --package xtask --"

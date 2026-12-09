@@ -28,11 +28,12 @@ winget install --id JRSoftware.InnoSetup -e
 .\installer\build-windows.ps1
 ```
 
-脚本会读取 `Cargo.toml` 中 `[workspace.package]` 的版本，执行 `cargo build --release`，然后生成：
+兼容脚本内部调用统一的 `cargo xtask dist --formats inno`。xtask 会读取 `Cargo.toml` 中 `[workspace.package]` 的版本，执行 `cargo build --release`，然后生成：
 
 ```text
 dist\NBTExplorer-<版本>-win64-setup.exe
 dist\NBTExplorer-<版本>-win64-setup.exe.sha256
+dist\SHA256SUMS
 ```
 
 如果已经完成 Release 构建，可以跳过 Cargo 构建：
