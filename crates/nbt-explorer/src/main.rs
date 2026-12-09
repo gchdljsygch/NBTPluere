@@ -18,6 +18,7 @@ mod ui_text;
 
 use app::App;
 use eframe::egui;
+use std::sync::Arc;
 
 const APP_TITLE: &str = "NBTExplorer";
 /// Client size of the WinForms original at 100% scale, in egui points.
@@ -35,6 +36,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_TITLE)
+            .with_icon(Arc::new(icons::app_icon()))
             .with_inner_size([WINDOW_SIZE[0] * ui_scale, WINDOW_SIZE[1] * ui_scale])
             .with_min_inner_size([MIN_WINDOW_SIZE[0] * ui_scale, MIN_WINDOW_SIZE[1] * ui_scale]),
         ..Default::default()

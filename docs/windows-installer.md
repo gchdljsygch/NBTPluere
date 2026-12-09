@@ -45,6 +45,7 @@ dist\NBTExplorer-<版本>-win64-setup.exe.sha256
 
 * `nbtexplorer.exe`：GUI 程序
 * `nbtutil.exe`：命令行程序
+* `NBTExplorer.ico`：应用、开始菜单、桌面与卸载快捷方式图标
 * `README.md`、`LICENSE.txt` 与 `docs\`
 * 简体中文和英文安装界面
 

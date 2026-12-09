@@ -7,6 +7,19 @@
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::HashMap;
 
+/// Loads the application icon used by the native window and taskbar.
+pub fn app_icon() -> egui::IconData {
+    let image = image::load_from_memory(include_bytes!("../assets/NBTExplorer.png"))
+        .expect("bundled NBTExplorer application icon must be valid")
+        .to_rgba8();
+    let (width, height) = image.dimensions();
+    egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    }
+}
+
 macro_rules! icon_files {
     ($($name:literal),* $(,)?) => {
         pub const ICON_FILES: &[&str] = &[$($name),*];
@@ -101,5 +114,20 @@ impl Icons {
             texture.id(),
             egui::vec2(size, size),
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::app_icon;
+
+    #[test]
+    fn bundled_application_icon_has_rgba_pixels() {
+        let icon = app_icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(
+            icon.rgba.len(),
+            icon.width as usize * icon.height as usize * 4
+        );
     }
 }

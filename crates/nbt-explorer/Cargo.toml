@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+build = "build.rs"
 
 [[bin]]
 name = "nbtexplorer"
@@ -18,3 +19,6 @@ eframe = { version = "0.37", default-features = false, features = ["glow", "defa
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "2.0"
