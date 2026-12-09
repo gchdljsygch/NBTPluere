@@ -60,7 +60,7 @@ pub(crate) fn replace_with_options<T>(
                 backup
                     .persist(&backup_path)
                     .map_err(|e| NbtError::ReplaceBackup {
-                        path: backup_path,
+                        path: backup_path.clone(),
                         source: e.error,
                     })?;
                 #[cfg(unix)]
@@ -120,7 +120,7 @@ pub(crate) fn delete_with_options(path: &Path, options: SaveOptions) -> Result<(
         backup
             .persist(&backup_path)
             .map_err(|e| NbtError::ReplaceBackup {
-                path: backup_path,
+                path: backup_path.clone(),
                 source: e.error,
             })?;
         #[cfg(unix)]

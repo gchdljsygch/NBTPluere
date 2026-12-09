@@ -15,7 +15,7 @@ path = "src/main.rs"
 nbt-text.workspace = true
 nbt-format.workspace = true
 nbt-model.workspace = true
-eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
