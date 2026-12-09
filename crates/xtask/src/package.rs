@@ -257,8 +257,8 @@ fn deb_control(context: &PackageContext) -> Result<String> {
          Depends: libc6, libgcc-s1\n\
          Maintainer: NBTPluere contributors\n\
          Description: View and edit Minecraft NBT data\n\
-         NBTPluere provides a graphical editor and a command-line tool for\n\
-         Minecraft NBT files, region files, and schematics.\n",
+         \x20NBTPluere provides a graphical editor and a command-line tool for\n\
+         \x20Minecraft NBT files, region files, and schematics.\n",
         version = context.version,
         arch = context.target.deb_arch()?,
     ))
@@ -542,6 +542,8 @@ mod tests {
         assert!(control.contains("Maintainer: NBTPluere contributors"));
         assert!(control.contains("Architecture: arm64"));
         assert!(control.contains("Version: 1.2.3"));
+        assert!(control.contains("\n NBTPluere provides"));
+        assert!(control.contains("\n Minecraft NBT files"));
     }
 
     #[test]
