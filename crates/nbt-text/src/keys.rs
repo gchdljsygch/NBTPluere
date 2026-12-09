@@ -280,6 +280,7 @@ define_keys! {
     CliDeleteFileInvalidPath => "delete-file requires one existing regular file path without wildcards",
     CliMachineJson => "Write one machine-readable JSON result to stdout",
     CliAgent => "Write agent JSON with a typed full-tree snapshot for each successful result",
+    CliMaxTreeBytes => "Limit each agent tree/value to VALUE JSON bytes (0 means unlimited)",
     CliMaxOutput => "Limit rendered tag output to VALUE characters (0 means unlimited)",
     CliFriendlyErrors => "Print concise errors on failure",
     CliBackup => "Backup mode: bak (default), timestamp, or never",

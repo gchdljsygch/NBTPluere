@@ -79,6 +79,10 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n")
 }
 
+fn normalized_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 #[test]
 fn print_file_and_summary() {
     let dir = TempDir::new("print");
@@ -1100,7 +1104,7 @@ fn explicit_big_endian_still_rejects_recognizable_little_endian_nbt() {
     assert!(!output.status.success(), "{output:?}");
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["ok"], false);
-    assert!(value["results"][0]["error"]
+    assert!(value["error"]["message"]
         .as_str()
         .unwrap()
         .contains("little-endian NBT"));
@@ -1396,9 +1400,12 @@ fn agent_failures_remain_structured_without_uncommitted_tree_echo() {
     assert!(stderr(&output).is_empty(), "{output:?}");
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["ok"], false);
+    assert_eq!(value["mode"], "agent");
+    assert_eq!(value["command"], "set");
     assert_eq!(value["summary"]["failed"], 1);
     assert!(value["results"][0]["error"].is_string());
     assert!(value["results"][0].get("tree").is_none());
+    assert!(value.get("error").is_none());
     assert_eq!(std::fs::read(path).unwrap(), before);
 }
 
@@ -1489,4 +1496,278 @@ fn agent_mode_is_opt_in_and_help_lists_it() {
 
     let output = run(dir.path(), &["--help"]);
     assert!(stdout(&output).contains("-agent"), "{output:?}");
+}
+
+#[test]
+fn agent_int64_values_are_strings_to_preserve_javascript_precision() {
+    let dir = TempDir::new("agent-int64");
+    let mut root = TagCompound::new();
+    root.add("Big", Tag::Long(9_007_199_254_740_993));
+    root.add("Longs", Tag::LongArray(vec![i64::MAX, i64::MIN]));
+    let mut longs = TagList::new(TagType::Long);
+    longs.add(Tag::Long(9_007_199_254_740_995));
+    root.add("LongList", Tag::List(longs));
+    let path = dir.path().join("big.nbt");
+    save_tree_file(&path, CompressionType::None, &NbtTree::with_root("", root)).unwrap();
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "big.nbt",
+            "--tag-path",
+            "$.Big",
+            "--print",
+            "--agent",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["results"][0]["type"], "long");
+    assert_eq!(value["results"][0]["value"], "9007199254740993");
+    let children = value["results"][0]["tree"]["children"].as_array().unwrap();
+    assert_eq!(
+        children.iter().find(|node| node["name"] == "Big").unwrap()["value"],
+        "9007199254740993"
+    );
+    assert_eq!(
+        children
+            .iter()
+            .find(|node| node["name"] == "Longs")
+            .unwrap()["value"],
+        serde_json::json!(["9223372036854775807", "-9223372036854775808"])
+    );
+    assert_eq!(
+        children
+            .iter()
+            .find(|node| node["name"] == "LongList")
+            .unwrap()["children"][0]["value"],
+        "9007199254740995"
+    );
+}
+
+#[test]
+fn agent_tree_budget_truncates_large_trees_and_can_be_disabled() {
+    let dir = TempDir::new("agent-tree-budget");
+    let mut root = TagCompound::new();
+    root.add("Bytes", Tag::ByteArray(vec![7; 600_000]));
+    let path = dir.path().join("large.nbt");
+    save_tree_file(&path, CompressionType::None, &NbtTree::with_root("", root)).unwrap();
+
+    let output = run(dir.path(), &["--path", "large.nbt", "--print", "--agent"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        output.stdout.len() < 10_000,
+        "stdout bytes: {}",
+        output.stdout.len()
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["results"][0]["tree_truncated"], true);
+    assert_eq!(value["results"][0]["tree"]["truncated"], true);
+    assert_eq!(value["results"][0]["tree_budget_bytes"], 1024 * 1024);
+    assert!(value["results"][0]["tree"].get("children").is_none());
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "large.nbt",
+            "--print",
+            "--agent",
+            "--max-tree-bytes",
+            "0",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(value["results"][0].get("tree_truncated").is_none());
+    assert_eq!(
+        value["results"][0]["tree"]["children"][0]["value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        600_000
+    );
+}
+
+#[test]
+fn agent_paths_are_absolute_and_match_tree_paths_for_same_named_files() {
+    let dir = TempDir::new("agent-paths");
+    std::fs::create_dir_all(dir.path().join("one")).unwrap();
+    std::fs::create_dir_all(dir.path().join("two")).unwrap();
+    let one = dir.path().join("one/pf.nbt");
+    let two = dir.path().join("two/pf.nbt");
+    save_tree_file(&one, CompressionType::None, &sample_tree()).unwrap();
+    save_tree_file(&two, CompressionType::None, &sample_tree()).unwrap();
+
+    for path in [&one, &two] {
+        let output = run(
+            dir.path(),
+            &["--path", &path.to_string_lossy(), "--print", "--agent"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["results"][0]["path"], normalized_path(path));
+        assert_eq!(value["results"][0]["tree_path"], normalized_path(path));
+    }
+
+    let output = run(
+        dir.path(),
+        &["--path", "./one/../one/pf.nbt", "--print", "--agent"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["results"][0]["path"], normalized_path(&one));
+    assert_eq!(value["results"][0]["tree_path"], normalized_path(&one));
+
+    let output = run(dir.path(), &["--path", "*/pf.nbt", "--print", "--agent"]);
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut paths = value["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|result| result["path"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    paths.sort();
+    let mut expected = vec![normalized_path(&one), normalized_path(&two)];
+    expected.sort();
+    assert_eq!(paths, expected);
+    for result in value["results"].as_array().unwrap() {
+        assert_eq!(result["path"], result["tree_path"]);
+        assert!(result["tree"].is_object());
+    }
+}
+
+#[test]
+fn agent_directory_and_recursive_wildcards_return_documents_not_tags() {
+    let dir = TempDir::new("agent-directory-glob");
+    std::fs::create_dir_all(dir.path().join("sub/deep")).unwrap();
+    let root_file = dir.path().join("a.nbt");
+    let nested_file = dir.path().join("sub/b.nbt");
+    let deep_file = dir.path().join("sub/deep/c.nbt");
+    let dat_file = dir.path().join("ignored.dat");
+    for path in [&root_file, &nested_file, &deep_file, &dat_file] {
+        save_tree_file(path, CompressionType::None, &sample_tree()).unwrap();
+    }
+
+    let output = run(dir.path(), &["--path", "*.nbt", "--print", "--agent"]);
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["summary"]["succeeded"], 1);
+    assert_eq!(value["results"][0]["path"], normalized_path(&root_file));
+
+    for (pattern, expected_paths) in [
+        (
+            "**",
+            vec![
+                normalized_path(&root_file),
+                normalized_path(&nested_file),
+                normalized_path(&deep_file),
+                normalized_path(&dat_file),
+            ],
+        ),
+        (
+            "**/*.nbt",
+            vec![
+                normalized_path(&root_file),
+                normalized_path(&nested_file),
+                normalized_path(&deep_file),
+            ],
+        ),
+    ] {
+        let output = run(dir.path(), &["--path", pattern, "--print", "--agent"]);
+        assert!(output.status.success(), "{pattern}: {output:?}");
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            value["summary"]["succeeded"],
+            expected_paths.len(),
+            "{pattern}: {value}"
+        );
+        assert_eq!(value["summary"]["failed"], 0, "{pattern}: {value}");
+        let mut paths = value["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|result| result["path"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        paths.sort();
+        let mut expected = expected_paths;
+        expected.sort();
+        assert_eq!(paths, expected, "{pattern}");
+    }
+
+    let output = run(dir.path(), &["--path", ".", "--print", "--agent"]);
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["summary"]["succeeded"], 4, "{value}");
+    for result in value["results"].as_array().unwrap() {
+        assert!(result["tree"].is_object(), "{result}");
+        assert_eq!(result["path"], result["tree_path"]);
+    }
+}
+
+#[test]
+fn agent_global_and_operation_failures_use_distinct_envelopes() {
+    let dir = TempDir::new("agent-error-envelopes");
+
+    for (path, code) in [("missing.nbt", "no_targets"), ("*.missing", "no_targets")] {
+        let output = run(dir.path(), &["--path", path, "--print", "--agent"]);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(stderr(&output).is_empty(), "{output:?}");
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["mode"], "agent");
+        assert_eq!(value["error"]["code"], code);
+        assert!(value.get("command").is_none(), "{value}");
+        assert!(value.get("results").is_none(), "{value}");
+        assert!(value.get("summary").is_none(), "{value}");
+    }
+
+    let output = run(
+        dir.path(),
+        &["--path", "missing.nbt", "--delete-file", "--agent"],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["mode"], "agent");
+    assert_eq!(value["command"], "delete_file");
+    assert_eq!(value["summary"]["failed"], 1);
+    assert_eq!(
+        value["results"][0]["path"],
+        normalized_path(&dir.path().join("missing.nbt"))
+    );
+    assert!(value.get("error").is_none(), "{value}");
+}
+
+#[test]
+fn agent_save_failure_is_an_operation_result_and_keeps_the_file_unchanged() {
+    let dir = TempDir::new("agent-save-failure");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let before = std::fs::read(&path).unwrap();
+    std::fs::write(dir.path().join("blocked"), b"not a directory").unwrap();
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat/Level/Health",
+            "--setvalue",
+            "42",
+            "--backup-dir",
+            "blocked",
+            "--agent",
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["mode"], "agent");
+    assert_eq!(value["command"], "setvalue");
+    assert_eq!(value["summary"]["failed"], 1);
+    assert!(value["results"][0]["error"].is_string(), "{value}");
+    assert!(value.get("error").is_none(), "{value}");
+    assert_eq!(std::fs::read(path).unwrap(), before);
 }

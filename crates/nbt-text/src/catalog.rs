@@ -268,6 +268,7 @@ pub(super) const fn zh_cn(key: Key) -> &'static str {
         Key::CliDeleteFileInvalidPath => "delete-file 需要单个已存在的文件路径, 不能包含通配符",
         Key::CliMachineJson => "输出 JSON 结果",
         Key::CliAgent => "输出 agent JSON (typed full tree)",
+        Key::CliMaxTreeBytes => "agent tree/value output limit: VALUE bytes (0 means unlimited)",
         Key::CliMaxOutput => "标签输出最多 VALUE 个字符（0 为不限）",
         Key::CliFriendlyErrors => "失败时打印错误",
         Key::CliBackup => "备份：bak（默认）, timestamp 或 never",

@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "nbt-explorer"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "arboard",
  "eframe",
@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "nbt-format"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "flate2",
  "nbt-text",
@@ -1066,7 +1066,7 @@ dependencies = [
 
 [[package]]
 name = "nbt-model"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "nbt-format",
  "nbt-text",
@@ -1075,14 +1075,14 @@ dependencies = [
 
 [[package]]
 name = "nbt-text"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "syn 2.0.119",
 ]
 
 [[package]]
 name = "nbt-util"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "nbt-format",
  "nbt-model",

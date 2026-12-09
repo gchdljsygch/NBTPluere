@@ -25,6 +25,7 @@ pub(super) struct Options {
     pub(super) machine_json: bool,
     pub(super) agent: bool,
     pub(super) max_output: Option<usize>,
+    pub(super) max_tree_bytes: usize,
     pub(super) friendly_errors: bool,
     pub(super) backup: Option<String>,
     pub(super) backup_dir: Option<String>,
@@ -50,6 +51,7 @@ const OPTION_NAMES: &[&str] = &[
     "json-machine",
     "agent",
     "max-output",
+    "max-tree-bytes",
     "friendly-errors",
     "backup",
     "backup-dir",
@@ -67,6 +69,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
         machine_json: false,
         agent: false,
         max_output: None,
+        max_tree_bytes: 1024 * 1024,
         friendly_errors: false,
         backup: None,
         backup_dir: None,
@@ -185,6 +188,17 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
                         value,
                     })?;
                 options.max_output = Some(parsed);
+            }
+            "max-tree-bytes" => {
+                let (value, consumed) = required_value(inline_value, args, index, &name)?;
+                index += consumed;
+                options.max_tree_bytes =
+                    value
+                        .parse::<usize>()
+                        .map_err(|_| OptionError::InvalidValue {
+                            option: name.clone(),
+                            value,
+                        })?;
             }
             "friendly-errors" => {
                 no_value(inline_value, &name)?;

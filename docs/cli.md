@@ -21,7 +21,7 @@
 | `$.Inventory[+]` | 向列表追加，仅用于 `create` |
 | `Player.Health` | 可省略 `$` 的简写 |
 
-标签路径不参与文件系统通配符解析，也不会改变 `--path` 的 `/`、`\`、`*`、`**` 行为。路径不存在时命令会失败，不会静默回退到根节点。
+标签路径不参与文件系统通配符解析，也不会改变 `--path` 的 `/`、`\`、`*`、`?`、`**` 行为。路径组件支持通配符，例如 `*.nbt` 只匹配当前目录的 NBT 文件，`**/*.nbt` 递归匹配子目录；`**` 本身递归收集文档文件，不会进入 NBT 标签。路径不存在时命令会失败，不会静默回退到根节点。
 
 列表以及 `ByteArray`、`ShortArray`、`IntArray`、`LongArray` 都支持正、负索引。数组元素是标量，可直接用于 `--print`、`--set` 和 `--setvalue`；替换数组元素时必须保持元素类型不变。
 
@@ -83,7 +83,7 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Health' --print --machine-jso
 - `results[].type` 显式说明 NBT 类型；`byte` 和字节数组按有符号数值输出。
 - 成功的编辑结果包含 `results[].validated:true`，表示保存前即时校验已通过。
 - 非有限浮点数输出为字符串，避免生成非法 JSON。
-- 参数、标签路径、读取或操作失败时返回 `{"ok":false,...}`，进程退出码非零；读取失败会在 `results[].error` 中保留具体原因。
+- 参数、标签路径、读取或操作失败时返回 `{"ok":false,...}`，进程退出码非零；批量中单个目标的读取或操作失败会在 `results[].error` 中保留具体原因。
 - `--json-machine` 是 `--machine-json` 的别名。
 
 ## Agent 结构化返回与整树回显
@@ -99,6 +99,9 @@ nbtutil --path level.dat/Data/Player/Health --setvalue 20 --agent
 
 # 删除标签后返回不含该标签的整棵树
 nbtutil --path level.dat --tag-path '$.Data.Player.OldTag' --remove --agent
+
+# 限制单个树/选中值的 JSON 字节数；0 表示不限
+nbtutil --path level.dat --print --agent --max-tree-bytes 1048576
 ```
 
 Agent 成功响应示例（节选）：
@@ -110,12 +113,12 @@ Agent 成功响应示例（节选）：
   "command": "setvalue",
   "results": [
     {
-      "path": "/level.dat/Data/Player/Health",
+      "path": "C:/world/level.dat/Data/Player/Health",
       "ok": true,
       "validated": true,
       "type": "short",
       "value": 20,
-      "tree_path": "/level.dat",
+      "tree_path": "C:/world/level.dat",
       "tree": {
         "name": "",
         "type": "compound",
@@ -131,12 +134,23 @@ Agent 成功响应示例（节选）：
 
 整树约定：
 
-- `tree_path` 是返回树对应的文件或 region chunk 路径；`tree` 始终从该文档根开始，而不是只返回 `--tag-path` 选中的子树。
+- `path` 和 `tree_path` 都是绝对路径，并统一使用 `/` 分隔符；嵌套标签的 `path` 在文档路径后追加标签名，`tree_path` 始终指向文档根本身。同名文件位于不同目录时不会混淆。
+- `tree` 始终从文档根开始，而不是只返回 `--tag-path` 选中的子树。region chunk 的文档路径形如 `C:/world/r.0.0.mca/5.7`。
 - 每个节点都有 `name` 和 `type`。标量与 primitive array 使用 `value`；compound 使用 `children`；list 额外包含 `element_type`，其子节点名称是字符串形式的索引。
-- `byte` 和字节数组按有符号数值输出；非有限浮点数输出为字符串，与 `--machine-json` 一致。
+- `byte` 和字节数组按有符号数值输出；非有限浮点数输出为字符串。`long` 和 `long_array` 的数值统一输出为十进制字符串，避免 JavaScript `number` 丢失超过 53 位的精度。
+- `--max-tree-bytes` 默认 `1048576`（1 MiB），分别限制单个结果的 `tree` 和选中 `value` 的 JSON 字节数；`0` 表示不限。超限时对应字段变为 `{"truncated":true}`，并增加 `tree_truncated`/`value_truncated`、实际字节数和预算字段，避免大文件把响应放大到数十 MB。
 - 编辑结果中的树在保存和即时校验成功后生成，不受 `--max-output` 截断影响。编辑失败时不返回 `tree`，避免把未提交的内存状态误认为文件内容。
-- 通配符或目录选中多个目标时，每个成功结果分别附带自己的树。`--delete-file` 没有 NBT 树，只返回 `deleted:true`。
-- 不带 `--agent` 的 `--machine-json` 保持原有响应结构，不添加 `mode` 或 `tree` 字段。
+- `--print`/`--printtree` 遇到目录时会展开为目录下的文档目标；region 文件会展开到 chunk。通配符或目录选中多个目标时，每个成功结果分别附带自己的树。`--delete-file` 没有 NBT 树，只返回 `deleted:true`。
+- 不带 `--agent` 的 `--machine-json` 保持原有响应结构，不添加 `mode`、`tree` 或 agent 专用截断字段。
+
+### 失败响应结构
+
+Agent 模式区分两类失败：
+
+- 操作级失败（单个目标编辑、保存、删除失败，或批量中部分目标失败）：包含 `mode`、`ok`、`command`、`results`、`summary`，失败原因位于 `results[].error`。
+- 全局失败（参数错误、文件不存在、通配符没有匹配目标）：只包含 `mode`、`ok`、`error`，不包含 `command`、`results` 或 `summary`。
+
+保存失败仍返回退出码 `2`，但会保留操作级信封，便于 agent 同时看到成功和失败目标。
 
 ## 输出与错误策略
 

@@ -56,6 +56,7 @@ cargo build --release
 * `--tag-path` 使用独立标签路径语法（`$`、点号、引号键、正/负列表与数组下标、`[+]`），不改变 `--path`；对 `--print`、`--printtree`、`--setvalue` 和 SNBT 编辑命令都生效，支持直接修改 `LongArray[5]`
 * `--set`、`--remove`、`--create`、`--merge` 接收/操作 SNBT
 * `--machine-json` 只输出一条机器可读 JSON，并返回非零退出码表示失败
+* `--agent` 返回类型化整树和绝对路径，int64 使用字符串避免 JS 精度丢失；`--max-tree-bytes` 限制树/选中值输出，`*.nbt` 与 `**` 只枚举文档目标
 * `--max-output` 截断人类可读标签输出；`--friendly-errors` 只切换为简洁错误文案，所有模式的失败都返回非零退出码
 * `--backup=bak|timestamp|never` 与 `--backup-dir` 配置备份，默认仍为 `.bak`
 * `--delete-file` 按备份策略备份后删除单个普通文件，拒绝通配符、目录和不存在的路径

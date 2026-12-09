@@ -3,6 +3,7 @@
 //! Paths are resolved against the filesystem using a temporary directory node,
 //! exactly like `NBTUtil --path`.  `*` matches one level, `**` recurses.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::registry;
@@ -55,7 +56,7 @@ impl NbtPathEnumerator {
         if self
             .path_parts
             .iter()
-            .all(|part| part != "*" && part != "**")
+            .all(|part| !part.contains(['*', '?']))
         {
             let mut path = std::path::PathBuf::from(&self.path_root);
             for part in &self.path_parts {
@@ -71,12 +72,18 @@ impl NbtPathEnumerator {
                 }
                 return (results, errors);
             }
+            if path.is_dir() {
+                results.push(store.add_root(NodeKind::Directory { path }));
+                return (results, errors);
+            }
         }
 
         let root = store.add_root(NodeKind::Directory {
             path: Path::new(&self.path_root).to_path_buf(),
         });
         self.enumerate_nodes(store, root, &self.path_parts, &mut results, &mut errors);
+        let mut seen = HashSet::new();
+        results.retain(|id| seen.insert(*id));
         (results, errors)
     }
 
@@ -88,39 +95,95 @@ impl NbtPathEnumerator {
         results: &mut Vec<NodeId>,
         errors: &mut Vec<StoreError>,
     ) {
-        if let Err(error) = store.expand(container) {
-            errors.push(error);
-            return;
-        }
         if next_levels.is_empty() {
+            if let Err(error) = store.expand(container) {
+                errors.push(error);
+                return;
+            }
             results.push(container);
-            return;
-        }
-        if store.children(container).is_empty() {
             return;
         }
 
         let part = &next_levels[0];
         let remaining = &next_levels[1..];
-        let children = store.children(container).to_vec();
-
-        if part == "*" {
-            for child in children {
-                self.enumerate_nodes(store, child, remaining, results, errors);
+        if part == "**" {
+            if remaining.is_empty() {
+                self.collect_documents(store, container, results, errors);
+                return;
             }
-        } else if part == "**" {
-            for child in children {
-                self.enumerate_nodes(store, child, remaining, results, errors);
-                self.enumerate_nodes(store, child, next_levels, results, errors);
+            self.enumerate_nodes(store, container, remaining, results, errors);
+            if let Err(error) = store.expand(container) {
+                errors.push(error);
+                return;
             }
-        } else {
-            for child in children {
-                if store.node_path_name(child) == *part {
-                    self.enumerate_nodes(store, child, remaining, results, errors);
+            for child in store.children(container).to_vec() {
+                if matches!(store.kind(child), NodeKind::Directory { .. }) {
+                    self.enumerate_nodes(store, child, next_levels, results, errors);
                 }
+            }
+            return;
+        }
+
+        if let Err(error) = store.expand(container) {
+            errors.push(error);
+            return;
+        }
+        for child in store.children(container).to_vec() {
+            if wildcard_match(part, &store.node_path_name(child)) {
+                self.enumerate_nodes(store, child, remaining, results, errors);
             }
         }
     }
+
+    fn collect_documents(
+        &self,
+        store: &mut NodeStore,
+        container: NodeId,
+        results: &mut Vec<NodeId>,
+        errors: &mut Vec<StoreError>,
+    ) {
+        if let Err(error) = store.expand(container) {
+            errors.push(error);
+            return;
+        }
+        for child in store.children(container).to_vec() {
+            match store.kind(child) {
+                NodeKind::Directory { .. } => {
+                    self.collect_documents(store, child, results, errors);
+                }
+                NodeKind::Tag { .. } => {}
+                _ => results.push(child),
+            }
+        }
+    }
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let pattern = pattern.chars().collect::<Vec<_>>();
+    let text = text.chars().collect::<Vec<_>>();
+    let (mut p, mut t) = (0, 0);
+    let mut star = None;
+    let mut retry = 0;
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            p += 1;
+            retry = t;
+        } else if let Some(position) = star {
+            p = position + 1;
+            retry += 1;
+            t = retry;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
 }
 
 /// `Path.GetPathRoot` for the Windows-flavoured paths the original accepts.

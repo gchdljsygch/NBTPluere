@@ -36,6 +36,7 @@ fn print_usage_text(i18n: I18n) {
         ("-delete-file", Key::CliDeleteFile),
         ("-machine-json", Key::CliMachineJson),
         ("-agent", Key::CliAgent),
+        ("-max-tree-bytes=VALUE", Key::CliMaxTreeBytes),
         ("-max-output=VALUE", Key::CliMaxOutput),
         ("-friendly-errors", Key::CliFriendlyErrors),
         ("-backup=MODE", Key::CliBackup),

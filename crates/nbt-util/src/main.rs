@@ -152,7 +152,7 @@ fn run(args: &[String]) -> i32 {
     store.set_save_options(save_options);
     store.set_open_byte_order_mode(options.byte_order);
     let enumerator = NbtPathEnumerator::new(path);
-    let (mut targets, path_errors) = enumerator.enumerate_with_errors(&mut store);
+    let (mut targets, mut path_errors) = enumerator.enumerate_with_errors(&mut store);
     if targets.is_empty()
         && path_errors.is_empty()
         && options.command == Command::Create
@@ -168,16 +168,43 @@ fn run(args: &[String]) -> i32 {
         targets.push(root);
     }
 
+    if options.agent {
+        let (expanded, errors) = expand_agent_targets(&mut store, targets, &options);
+        targets = expanded;
+        path_errors.extend(errors);
+    }
+
+    if targets.is_empty() {
+        if options.machine_json {
+            if let Some(error) = path_errors.first() {
+                let message = error.render(i18n);
+                return print_machine_error_for_options(&options, "read_failed", &message, 1);
+            }
+            return print_machine_error_for_options(
+                &options,
+                "no_targets",
+                "the path did not select any nodes",
+                1,
+            );
+        }
+    }
+
     let mut success_count = 0usize;
     let mut fail_count = path_errors.len();
     let mut machine_success = 0usize;
     let mut machine_fail = path_errors.len();
+    let mut machine_exit_code = 1;
     let mut results = Vec::new();
 
     for error in path_errors {
         let message = error.render(i18n);
         if options.machine_json {
-            results.push(json!({"path": path, "ok": false, "error": message}));
+            let error_path = if options.agent {
+                normalize_agent_path(path)
+            } else {
+                path.to_string()
+            };
+            results.push(json!({"path": error_path, "ok": false, "error": message}));
         } else if options.friendly_errors {
             eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
         } else {
@@ -187,9 +214,6 @@ fn run(args: &[String]) -> i32 {
 
     if targets.is_empty() && fail_count == 0 {
         let message = "the path did not select any nodes";
-        if options.machine_json {
-            return print_machine_error_for_options(&options, "no_targets", message, 1);
-        }
         if options.friendly_errors {
             eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
         } else {
@@ -199,7 +223,11 @@ fn run(args: &[String]) -> i32 {
     }
 
     for target in targets {
-        let node_path = store.node_path(target);
+        let node_path = if options.agent {
+            agent_node_path(&store, target)
+        } else {
+            store.node_path(target)
+        };
         if !can_process(&store, target, &options) {
             let message = i18n.text(Key::CliInvalidCommand);
             emit(
@@ -212,6 +240,21 @@ fn run(args: &[String]) -> i32 {
                 results.push(json!({"path": node_path, "ok": false, "error": message}));
             }
             continue;
+        }
+
+        if options.agent {
+            if let Err(error) = store.expand(target) {
+                let message = error.render(i18n);
+                emit(&options, &i18n.format(Key::CliApply, &[&node_path]));
+                fail_count += 1;
+                machine_fail += 1;
+                results.push(json!({
+                    "path": node_path,
+                    "ok": false,
+                    "error": message,
+                }));
+                continue;
+            }
         }
 
         if let Err(error) = process(&mut store, target, &options, i18n) {
@@ -257,7 +300,15 @@ fn run(args: &[String]) -> i32 {
         if let Err(error) = store.save(root) {
             let message = error.render(i18n);
             if options.machine_json {
-                return print_machine_error_for_options(&options, "save_failed", &message, 2);
+                fail_count += 1;
+                machine_fail += 1;
+                machine_exit_code = 2;
+                results.push(json!({
+                    "path": node_path,
+                    "ok": false,
+                    "error": message,
+                }));
+                continue;
             }
             if options.friendly_errors {
                 eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
@@ -277,7 +328,7 @@ fn run(args: &[String]) -> i32 {
             }
             add_machine_value(&mut result, &store, target, &tag_path, &options);
             if options.agent {
-                add_agent_tree(&mut result, &store, target);
+                add_agent_tree(&mut result, &store, target, &options);
             }
             results.push(result);
         }
@@ -293,7 +344,7 @@ fn run(args: &[String]) -> i32 {
         });
         add_agent_mode(&mut result, options.agent);
         out_line(&result.to_string());
-        return if ok { 0 } else { 1 };
+        return if ok { 0 } else { machine_exit_code };
     }
 
     emit(
@@ -318,7 +369,7 @@ fn delete_file(
     if !valid_path {
         let message = i18n.text(Key::CliDeleteFileInvalidPath);
         if options.machine_json {
-            return print_machine_error_for_options(&options, "invalid_delete_path", message, 1);
+            return print_operation_error(options, "delete_file", path, message, 1);
         }
         if options.friendly_errors {
             eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
@@ -331,10 +382,15 @@ fn delete_file(
     match delete_file_with_options(path, save_options.clone()) {
         Ok(()) => {
             if options.machine_json {
+                let result_path = if options.agent {
+                    normalize_agent_path(path)
+                } else {
+                    path.to_string()
+                };
                 let mut result = json!({
                     "ok": true,
                     "command": "delete_file",
-                    "results": [{"path": path, "ok": true, "deleted": true}],
+                    "results": [{"path": result_path, "ok": true, "deleted": true}],
                     "summary": {"succeeded": 1, "failed": 0},
                 });
                 add_agent_mode(&mut result, options.agent);
@@ -348,7 +404,7 @@ fn delete_file(
         Err(error) => {
             let message = error.render(i18n);
             if options.machine_json {
-                return print_machine_error_for_options(&options, "delete_failed", &message, 1);
+                return print_operation_error(options, "delete_file", path, &message, 1);
             }
             if options.friendly_errors {
                 eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
@@ -373,7 +429,12 @@ fn add_agent_mode(result: &mut Value, agent: bool) {
     }
 }
 
-fn add_agent_tree(result: &mut Value, store: &NodeStore, target: NodeId) {
+fn add_agent_tree(
+    result: &mut Value,
+    store: &NodeStore,
+    target: NodeId,
+    options: &options::Options,
+) {
     let document = document_root_node(store, target);
     let Some(root) = store.document_root_tag(document) else {
         return;
@@ -387,8 +448,22 @@ fn add_agent_tree(result: &mut Value, store: &NodeStore, target: NodeId) {
         } => tree.name.clone(),
         _ => String::new(),
     };
-    result["tree_path"] = json!(store.node_path(document));
-    result["tree"] = tag_to_structured_node(&shared_to_tag(&root), &name);
+    let root = shared_to_tag(&root);
+    result["tree_path"] = json!(agent_node_path(store, document));
+    let tree = tag_to_structured_node(&root, &name);
+    let tree_bytes = serde_json::to_vec(&tree).map_or(usize::MAX, |bytes| bytes.len());
+    if options.max_tree_bytes > 0 && tree_bytes > options.max_tree_bytes {
+        result["tree"] = json!({
+            "name": name,
+            "type": tag_type_name(&root),
+            "truncated": true,
+        });
+        result["tree_truncated"] = json!(true);
+        result["tree_bytes"] = json!(tree_bytes);
+        result["tree_budget_bytes"] = json!(options.max_tree_bytes);
+    } else {
+        result["tree"] = tree;
+    }
 }
 
 fn document_root_node(store: &NodeStore, target: NodeId) -> NodeId {
@@ -396,7 +471,11 @@ fn document_root_node(store: &NodeStore, target: NodeId) -> NodeId {
     loop {
         if matches!(
             store.kind(current),
-            NodeKind::NbtFile { .. } | NodeKind::RegionChunk { .. }
+            NodeKind::NbtFile { .. }
+                | NodeKind::RegionChunk { .. }
+                | NodeKind::RegionFile { .. }
+                | NodeKind::CubicRegion { .. }
+                | NodeKind::Directory { .. }
         ) {
             return current;
         }
@@ -404,6 +483,125 @@ fn document_root_node(store: &NodeStore, target: NodeId) -> NodeId {
             Some(parent) => current = parent,
             None => return current,
         }
+    }
+}
+
+fn expand_agent_targets(
+    store: &mut NodeStore,
+    targets: Vec<NodeId>,
+    options: &options::Options,
+) -> (Vec<NodeId>, Vec<nbt_model::StoreError>) {
+    if !matches!(options.command, Command::Print | Command::PrintTree) {
+        return (targets, Vec::new());
+    }
+    let mut expanded = Vec::new();
+    let mut errors = Vec::new();
+    for target in targets {
+        collect_agent_documents(store, target, &mut expanded, &mut errors);
+    }
+    let mut seen = std::collections::HashSet::new();
+    expanded.retain(|id| seen.insert(*id));
+    (expanded, errors)
+}
+
+fn collect_agent_documents(
+    store: &mut NodeStore,
+    id: NodeId,
+    targets: &mut Vec<NodeId>,
+    errors: &mut Vec<nbt_model::StoreError>,
+) {
+    match store.kind(id) {
+        NodeKind::Directory { .. } | NodeKind::RegionFile { .. } | NodeKind::CubicRegion { .. } => {
+            if let Err(error) = store.expand(id) {
+                errors.push(error);
+                return;
+            }
+            for child in store.children(id).to_vec() {
+                collect_agent_documents(store, child, targets, errors);
+            }
+        }
+        NodeKind::NbtFile { .. } | NodeKind::RegionChunk { .. } | NodeKind::Tag { .. } => {
+            targets.push(id);
+        }
+    }
+}
+
+fn agent_node_path(store: &NodeStore, target: NodeId) -> String {
+    let document = document_root_node(store, target);
+    let mut path = node_storage_path(store, document)
+        .unwrap_or_else(|| std::path::PathBuf::from(store.node_path(document)));
+    let mut segments = Vec::new();
+    let mut current = target;
+    while current != document {
+        let name = store.node_path_name(current);
+        if !name.is_empty() {
+            segments.push(name);
+        }
+        match store.parent(current) {
+            Some(parent) => current = parent,
+            None => break,
+        }
+    }
+    if !segments.is_empty() {
+        let suffix = segments.into_iter().rev().collect::<Vec<_>>().join("/");
+        path = std::path::PathBuf::from(format!(
+            "{}/{}",
+            path.to_string_lossy().trim_end_matches(['/', '\\']),
+            suffix
+        ));
+    }
+    normalize_agent_path(&path.to_string_lossy())
+}
+
+fn node_storage_path(store: &NodeStore, id: NodeId) -> Option<std::path::PathBuf> {
+    match store.kind(id) {
+        NodeKind::NbtFile { path, .. }
+        | NodeKind::RegionFile { path, .. }
+        | NodeKind::CubicRegion { path, .. }
+        | NodeKind::Directory { path } => Some(path.clone()),
+        NodeKind::RegionChunk { x, z, .. } => {
+            let mut current = id;
+            while let Some(parent) = store.parent(current) {
+                if let NodeKind::RegionFile { path, .. } | NodeKind::CubicRegion { path, .. } =
+                    store.kind(parent)
+                {
+                    return Some(path.join(format!("{x}.{z}")));
+                }
+                current = parent;
+            }
+            None
+        }
+        NodeKind::Tag { .. } => None,
+    }
+}
+
+fn normalize_agent_path(path: &str) -> String {
+    let path = std::path::Path::new(path);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|directory| directory.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut normalized = std::path::PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    let text = normalized.to_string_lossy().replace('\\', "/");
+    let trimmed = text.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else if trimmed.ends_with(':') {
+        format!("{trimmed}/")
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -431,7 +629,7 @@ fn tag_to_structured_node(tag: &Tag, name: &str) -> Value {
         _ => json!({
             "name": name,
             "type": tag_type_name(tag),
-            "value": tag_to_json(tag),
+            "value": tag_to_agent_json(tag),
         }),
     }
 }
@@ -476,7 +674,24 @@ fn add_machine_value(
     let root = shared_to_tag(&root);
     if let Ok(tag) = path.resolve_owned(&root) {
         result["type"] = json!(tag_type_name(&tag));
-        result["value"] = tag_to_json(&tag);
+        if options.agent {
+            add_agent_value(result, &tag, options.max_tree_bytes);
+        } else {
+            result["value"] = tag_to_json(&tag);
+        }
+    }
+}
+
+fn add_agent_value(result: &mut Value, tag: &Tag, max_bytes: usize) {
+    let value = tag_to_agent_json(tag);
+    let value_bytes = serde_json::to_vec(&value).map_or(usize::MAX, |bytes| bytes.len());
+    if max_bytes > 0 && value_bytes > max_bytes {
+        result["value"] = json!({"truncated": true});
+        result["value_truncated"] = json!(true);
+        result["value_bytes"] = json!(value_bytes);
+        result["value_budget_bytes"] = json!(max_bytes);
+    } else {
+        result["value"] = value;
     }
 }
 
@@ -496,6 +711,27 @@ fn tag_type_name(tag: &Tag) -> &'static str {
         Tag::LongArray(_) => "long_array",
         Tag::ShortArray(_) => "short_array",
         Tag::End => "end",
+    }
+}
+
+fn tag_to_agent_json(tag: &Tag) -> Value {
+    match tag {
+        Tag::Long(value) => json!(value.to_string()),
+        Tag::LongArray(values) => {
+            json!(values
+                .iter()
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>())
+        }
+        Tag::List(list) => Value::Array(list.items().iter().map(tag_to_agent_json).collect()),
+        Tag::Compound(compound) => {
+            let mut map = serde_json::Map::new();
+            for (key, value) in compound.iter() {
+                map.insert(key.to_string(), tag_to_agent_json(value));
+            }
+            Value::Object(map)
+        }
+        _ => tag_to_json(tag),
     }
 }
 
@@ -547,6 +783,29 @@ fn command_name(command: Command) -> &'static str {
         Command::DeleteFile => "delete_file",
         Command::Help => "help",
     }
+}
+
+fn print_operation_error(
+    options: &options::Options,
+    command: &str,
+    path: &str,
+    message: &str,
+    exit_code: i32,
+) -> i32 {
+    let result_path = if options.agent {
+        normalize_agent_path(path)
+    } else {
+        path.to_string()
+    };
+    let mut result = json!({
+        "ok": false,
+        "command": command,
+        "results": [{"path": result_path, "ok": false, "error": message}],
+        "summary": {"succeeded": 0, "failed": 1},
+    });
+    add_agent_mode(&mut result, options.agent);
+    out_line(&result.to_string());
+    exit_code
 }
 
 fn print_machine_error_for_options(
