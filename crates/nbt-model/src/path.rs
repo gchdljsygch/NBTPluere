@@ -62,9 +62,9 @@ impl NbtPathEnumerator {
                 path.push(part);
             }
             if path.is_file() {
-                match registry::open_document_result_with_order(
+                match registry::open_document_result_with_order_mode(
                     &path.to_string_lossy(),
-                    store.open_byte_order(),
+                    store.open_byte_order_mode(),
                 ) {
                     Ok(kind) => results.push(store.add_root(kind)),
                     Err(error) => errors.push(error),

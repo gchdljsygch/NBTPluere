@@ -27,7 +27,7 @@ pub(super) struct Options {
     pub(super) friendly_errors: bool,
     pub(super) backup: Option<String>,
     pub(super) backup_dir: Option<String>,
-    pub(super) byte_order: ByteOrder,
+    pub(super) byte_order: Option<ByteOrder>,
 }
 
 const OPTION_NAMES: &[&str] = &[
@@ -67,7 +67,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
         friendly_errors: false,
         backup: None,
         backup_dir: None,
-        byte_order: ByteOrder::Big,
+        byte_order: None,
     };
     let mut current_key: Option<&'static str> = None;
     let mut index = 0;
@@ -196,8 +196,9 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
                 let (value, consumed) = required_value(inline_value, args, index, &name)?;
                 index += consumed;
                 options.byte_order = match value.to_ascii_lowercase().as_str() {
-                    "big" | "be" => ByteOrder::Big,
-                    "little" | "le" => ByteOrder::Little,
+                    "auto" => None,
+                    "big" | "be" => Some(ByteOrder::Big),
+                    "little" | "le" => Some(ByteOrder::Little),
                     _ => {
                         return Err(OptionError::InvalidValue {
                             option: name,

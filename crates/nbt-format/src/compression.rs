@@ -155,7 +155,7 @@ pub fn probe_tree_file(path: &Path) -> Result<CompressionType> {
 }
 
 /// Probes the compression wrapper while treating the payload as the selected
-/// byte order. Automatic little-endian detection remains disabled for safety.
+/// byte order.
 pub fn probe_tree_file_with_order(path: &Path, order: ByteOrder) -> Result<CompressionType> {
     use std::io::BufRead;
     let mut input = BufReader::with_capacity(64 * 1024, File::open(path)?);
@@ -299,6 +299,34 @@ pub fn load_tree_file_auto_with_order(
     ))
 }
 
+/// Detects compression and recognizable little-endian payloads. Ambiguous
+/// headers retain the Java-compatible big-endian default.
+pub fn probe_tree_file_auto(path: impl AsRef<Path>) -> Result<(CompressionType, ByteOrder)> {
+    let path = path.as_ref();
+    match probe_tree_file_with_order(path, ByteOrder::Big) {
+        Ok(compression) => Ok((compression, ByteOrder::Big)),
+        Err(NbtError::UnsupportedFormat("little-endian NBT")) => {
+            let compression = probe_tree_file_with_order(path, ByteOrder::Little)?;
+            Ok((compression, ByteOrder::Little))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Auto-detects compression and byte order, returning the resolved byte order
+/// so callers can preserve it when saving the document.
+pub fn load_tree_file_auto_detect(
+    path: impl AsRef<Path>,
+) -> Result<(NbtTree, CompressionType, ByteOrder)> {
+    let path = path.as_ref();
+    let (compression, order) = probe_tree_file_auto(path)?;
+    Ok((
+        load_tree_file_with_order(path, compression, order)?,
+        compression,
+        order,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +450,31 @@ mod tests {
             let (tree, detected) =
                 load_tree_file_auto_with_order(&path, ByteOrder::Little).unwrap();
             assert_eq!(detected, compression);
+            assert_eq!(tree, sample());
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn auto_detects_little_endian_payloads_for_every_compression_type() {
+        for expected in [
+            CompressionType::None,
+            CompressionType::GZip,
+            CompressionType::Zlib,
+            CompressionType::Deflate,
+        ] {
+            let path = temp_file("auto-little-endian");
+            save_tree_file_with_order(
+                &path,
+                expected,
+                &sample(),
+                Default::default(),
+                ByteOrder::Little,
+            )
+            .unwrap();
+            let (tree, compression, order) = load_tree_file_auto_detect(&path).unwrap();
+            assert_eq!(compression, expected);
+            assert_eq!(order, ByteOrder::Little);
             assert_eq!(tree, sample());
             let _ = std::fs::remove_file(path);
         }

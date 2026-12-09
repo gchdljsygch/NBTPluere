@@ -902,6 +902,94 @@ fn negative_tag_path_indices_select_the_last_list_element() {
 }
 
 #[test]
+fn long_array_elements_support_direct_edit_and_negative_indices() {
+    let dir = TempDir::new("long-array-index");
+    let mut tree = sample_tree();
+    if let Some(Tag::Compound(level)) = tree.root.as_mut().unwrap().get_mut("Level") {
+        level.set("Longs", Tag::LongArray(vec![5, 6, 7, 8, 9, 10, 11]));
+    }
+    let path = dir.path().join("arrays.nbt");
+    save_tree_file(&path, CompressionType::None, &tree).unwrap();
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "arrays.nbt",
+            "--tag-path",
+            "$.Level.Longs[5]",
+            "--set",
+            "42L",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["results"][0]["type"], "long");
+    assert_eq!(value["results"][0]["value"], 42);
+    assert_eq!(value["results"][0]["validated"], true);
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "arrays.nbt",
+            "--tag-path",
+            "$.Level.Longs[-1]",
+            "--setvalue",
+            "99",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["results"][0]["value"], 99);
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "arrays.nbt",
+            "--tag-path",
+            "$.Level.Longs[-1]",
+            "--print",
+            "--types",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout(&output).contains("<l> 99"), "{output:?}");
+
+    let before_invalid = std::fs::read(&path).unwrap();
+    for (tag_path, value) in [("$.Level.Longs[99]", "1L"), ("$.Level.Longs[0]", "1")] {
+        let output = run(
+            dir.path(),
+            &[
+                "--path",
+                "arrays.nbt",
+                "--tag-path",
+                tag_path,
+                "--set",
+                value,
+                "--machine-json",
+            ],
+        );
+        assert!(!output.status.success(), "{tag_path}: {output:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), before_invalid);
+    }
+
+    let loaded = nbt_format::load_tree_file(&path, CompressionType::None).unwrap();
+    assert_eq!(
+        loaded.root.unwrap().get("Level").and_then(|level| {
+            let Tag::Compound(level) = level else {
+                return None;
+            };
+            level.get("Longs").cloned()
+        }),
+        Some(Tag::LongArray(vec![5, 6, 7, 8, 9, 42, 99]))
+    );
+}
+
+#[test]
 fn no_op_edit_preserves_empty_end_list_bytes() {
     let dir = TempDir::new("empty-end-list");
     let mut root = TagCompound::new();
@@ -956,8 +1044,8 @@ fn create_command_creates_a_missing_nbt_file() {
 }
 
 #[test]
-fn recognizable_little_endian_nbt_is_rejected_without_writing() {
-    let dir = TempDir::new("little-endian-safety");
+fn recognizable_little_endian_nbt_is_auto_detected_and_preserved() {
+    let dir = TempDir::new("little-endian-auto");
     let bytes = [10, 0, 0, 3, 1, 0, b'x', 42, 0, 0, 0, 0];
     let path = dir.path().join("little.nbt");
     std::fs::write(&path, bytes).unwrap();
@@ -971,6 +1059,41 @@ fn recognizable_little_endian_nbt_is_rejected_without_writing() {
             "$.x",
             "--set",
             "43",
+            "--byte-order",
+            "auto",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["results"][0]["validated"], true);
+    assert_eq!(value["results"][0]["value"], 43);
+
+    let (loaded, compression, order) = nbt_format::load_tree_file_auto_detect(&path).unwrap();
+    assert_eq!(compression, CompressionType::None);
+    assert_eq!(order, nbt_format::ByteOrder::Little);
+    assert_eq!(loaded.root.unwrap().get("x"), Some(&Tag::Int(43)));
+}
+
+#[test]
+fn explicit_big_endian_still_rejects_recognizable_little_endian_nbt() {
+    let dir = TempDir::new("little-endian-explicit-big");
+    let bytes = [10, 0, 0, 3, 1, 0, b'x', 42, 0, 0, 0, 0];
+    let path = dir.path().join("little.nbt");
+    std::fs::write(&path, bytes).unwrap();
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "little.nbt",
+            "--tag-path",
+            "$.x",
+            "--set",
+            "43",
+            "--byte-order",
+            "big",
             "--machine-json",
         ],
     );

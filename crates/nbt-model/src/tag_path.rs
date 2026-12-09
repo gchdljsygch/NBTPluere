@@ -3,7 +3,8 @@
 //! Paths are independent of the filesystem-oriented [`crate::NbtPathEnumerator`].
 //! `$` addresses the selected document/tag root, `.Name` selects a compound
 //! member, `["Name"]` quotes keys containing punctuation, and `[0]` selects a
-//! list element. `[+]` appends to a list and is valid for `create`.
+//! list or primitive-array element. Negative indices count from the end.
+//! `[+]` appends to a list and is valid for `create`.
 
 use crate::format::{Tag, TagCompound, TagList};
 use std::fmt;
@@ -49,12 +50,12 @@ impl fmt::Display for TagPathError {
             Self::ExpectedBracket => "expected ']'",
             Self::UnterminatedString => "unterminated quoted key",
             Self::InvalidEscape(ch) => return write!(f, "invalid escape '\\{ch}'"),
-            Self::InvalidIndex(text) => return write!(f, "invalid list index '{text}'"),
+            Self::InvalidIndex(text) => return write!(f, "invalid index '{text}'"),
             Self::EmptyPath => "the tag path is empty",
             Self::NotFound => "tag path does not exist",
             Self::NotCompound => "expected a compound tag",
             Self::NotList => "expected a list tag",
-            Self::IndexOutOfRange => "list index is out of range",
+            Self::IndexOutOfRange => "index is out of range",
             Self::CannotReplaceRoot => "the selected root cannot be replaced with this type",
             Self::CannotRemoveRoot => "the selected root cannot be removed",
             Self::AlreadyExists => "a tag with that name already exists",
@@ -141,7 +142,7 @@ impl TagPath {
                     Tag::List(list),
                     segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
                 ) => {
-                    let index = resolve_list_index(list.len(), segment)?;
+                    let index = resolve_index(list.len(), segment)?;
                     list.get(index).ok_or(TagPathError::IndexOutOfRange)?
                 }
                 (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_))
@@ -151,6 +152,12 @@ impl TagPath {
             };
         }
         Ok(current)
+    }
+
+    /// Resolves a path into an owned value. Unlike [`Self::resolve`], this can
+    /// return scalar elements stored inside primitive NBT arrays.
+    pub fn resolve_owned(&self, root: &Tag) -> Result<Tag, TagPathError> {
+        resolve_owned_segments(root, &self.segments)
     }
 
     pub fn replace(&self, root: &mut Tag, value: Tag) -> Result<(), TagPathError> {
@@ -166,7 +173,7 @@ impl TagPath {
                 Ok(())
             }
             (Tag::List(list), segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_))) => {
-                let index = resolve_list_index(list.len(), segment)?;
+                let index = resolve_index(list.len(), segment)?;
                 let slot = list.get_mut(index).ok_or(TagPathError::IndexOutOfRange)?;
                 if slot.tag_type() != value.tag_type() {
                     return Err(TagPathError::TypeMismatch);
@@ -174,10 +181,56 @@ impl TagPath {
                 *slot = value;
                 Ok(())
             }
-            (Tag::List(_), PathSegment::Key(_))
-            | (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_)) => {
-                Err(TagPathError::TypeMismatch)
+            (
+                Tag::ByteArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let Tag::Byte(new) = value else {
+                    return Err(TagPathError::TypeMismatch);
+                };
+                let index = resolve_index(values.len(), segment)?;
+                *values.get_mut(index).ok_or(TagPathError::IndexOutOfRange)? = new;
+                Ok(())
             }
+            (
+                Tag::ShortArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let Tag::Short(new) = value else {
+                    return Err(TagPathError::TypeMismatch);
+                };
+                let index = resolve_index(values.len(), segment)?;
+                *values.get_mut(index).ok_or(TagPathError::IndexOutOfRange)? = new;
+                Ok(())
+            }
+            (
+                Tag::IntArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let Tag::Int(new) = value else {
+                    return Err(TagPathError::TypeMismatch);
+                };
+                let index = resolve_index(values.len(), segment)?;
+                *values.get_mut(index).ok_or(TagPathError::IndexOutOfRange)? = new;
+                Ok(())
+            }
+            (
+                Tag::LongArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let Tag::Long(new) = value else {
+                    return Err(TagPathError::TypeMismatch);
+                };
+                let index = resolve_index(values.len(), segment)?;
+                *values.get_mut(index).ok_or(TagPathError::IndexOutOfRange)? = new;
+                Ok(())
+            }
+            (Tag::List(_), PathSegment::Key(_))
+            | (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_))
+            | (
+                Tag::ByteArray(_) | Tag::ShortArray(_) | Tag::IntArray(_) | Tag::LongArray(_),
+                PathSegment::Key(_),
+            ) => Err(TagPathError::TypeMismatch),
             (_, PathSegment::Append) => Err(TagPathError::NotFound),
             _ => Err(TagPathError::NotContainer),
         }
@@ -194,13 +247,43 @@ impl TagPath {
                 compound.remove_value(key).ok_or(TagPathError::NotFound)
             }
             (Tag::List(list), segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_))) => {
-                let index = resolve_list_index(list.len(), segment)?;
+                let index = resolve_index(list.len(), segment)?;
                 list.remove_at(index).ok_or(TagPathError::IndexOutOfRange)
             }
-            (Tag::List(_), PathSegment::Key(_))
-            | (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_)) => {
-                Err(TagPathError::TypeMismatch)
+            (
+                Tag::ByteArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let index = resolve_index(values.len(), segment)?;
+                Ok(Tag::Byte(values.remove(index)))
             }
+            (
+                Tag::ShortArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let index = resolve_index(values.len(), segment)?;
+                Ok(Tag::Short(values.remove(index)))
+            }
+            (
+                Tag::IntArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let index = resolve_index(values.len(), segment)?;
+                Ok(Tag::Int(values.remove(index)))
+            }
+            (
+                Tag::LongArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let index = resolve_index(values.len(), segment)?;
+                Ok(Tag::Long(values.remove(index)))
+            }
+            (Tag::List(_), PathSegment::Key(_))
+            | (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_))
+            | (
+                Tag::ByteArray(_) | Tag::ShortArray(_) | Tag::IntArray(_) | Tag::LongArray(_),
+                PathSegment::Key(_),
+            ) => Err(TagPathError::TypeMismatch),
             (_, PathSegment::Append) => Err(TagPathError::NotFound),
             _ => Err(TagPathError::NotContainer),
         }
@@ -237,10 +320,56 @@ impl TagPath {
                 }
                 Ok(())
             }
-            (Tag::List(_), PathSegment::Key(_))
-            | (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_)) => {
-                Err(TagPathError::TypeMismatch)
+            (
+                Tag::ByteArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let Tag::Byte(new) = value else {
+                    return Err(TagPathError::TypeMismatch);
+                };
+                let index = resolve_insert_index(values.len(), segment)?;
+                values.insert(index, new);
+                Ok(())
             }
+            (
+                Tag::ShortArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let Tag::Short(new) = value else {
+                    return Err(TagPathError::TypeMismatch);
+                };
+                let index = resolve_insert_index(values.len(), segment)?;
+                values.insert(index, new);
+                Ok(())
+            }
+            (
+                Tag::IntArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let Tag::Int(new) = value else {
+                    return Err(TagPathError::TypeMismatch);
+                };
+                let index = resolve_insert_index(values.len(), segment)?;
+                values.insert(index, new);
+                Ok(())
+            }
+            (
+                Tag::LongArray(values),
+                segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+            ) => {
+                let Tag::Long(new) = value else {
+                    return Err(TagPathError::TypeMismatch);
+                };
+                let index = resolve_insert_index(values.len(), segment)?;
+                values.insert(index, new);
+                Ok(())
+            }
+            (Tag::List(_), PathSegment::Key(_))
+            | (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_))
+            | (
+                Tag::ByteArray(_) | Tag::ShortArray(_) | Tag::IntArray(_) | Tag::LongArray(_),
+                PathSegment::Key(_),
+            ) => Err(TagPathError::TypeMismatch),
             (_, PathSegment::Append) => Err(TagPathError::NotList),
             _ => Err(TagPathError::NotContainer),
         }
@@ -279,7 +408,7 @@ impl TagPath {
                     Tag::List(list),
                     segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
                 ) => {
-                    let index = resolve_list_index(list.len(), segment)?;
+                    let index = resolve_index(list.len(), segment)?;
                     list.get_mut(index).ok_or(TagPathError::IndexOutOfRange)?
                 }
                 (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_))
@@ -292,15 +421,84 @@ impl TagPath {
     }
 }
 
-fn resolve_list_index(len: usize, segment: &PathSegment) -> Result<usize, TagPathError> {
+fn resolve_owned_segments(root: &Tag, segments: &[PathSegment]) -> Result<Tag, TagPathError> {
+    let Some((segment, rest)) = segments.split_first() else {
+        return Ok(root.clone());
+    };
+    match (root, segment) {
+        (Tag::Compound(compound), PathSegment::Key(key)) => {
+            resolve_owned_segments(compound.get(key).ok_or(TagPathError::NotFound)?, rest)
+        }
+        (Tag::List(list), segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_))) => {
+            let index = resolve_index(list.len(), segment)?;
+            resolve_owned_segments(list.get(index).ok_or(TagPathError::IndexOutOfRange)?, rest)
+        }
+        (
+            Tag::ByteArray(values),
+            segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+        ) => {
+            let index = resolve_index(values.len(), segment)?;
+            let value = Tag::Byte(*values.get(index).ok_or(TagPathError::IndexOutOfRange)?);
+            resolve_owned_segments(&value, rest)
+        }
+        (
+            Tag::ShortArray(values),
+            segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+        ) => {
+            let index = resolve_index(values.len(), segment)?;
+            let value = Tag::Short(*values.get(index).ok_or(TagPathError::IndexOutOfRange)?);
+            resolve_owned_segments(&value, rest)
+        }
+        (
+            Tag::IntArray(values),
+            segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+        ) => {
+            let index = resolve_index(values.len(), segment)?;
+            let value = Tag::Int(*values.get(index).ok_or(TagPathError::IndexOutOfRange)?);
+            resolve_owned_segments(&value, rest)
+        }
+        (
+            Tag::LongArray(values),
+            segment @ (PathSegment::Index(_) | PathSegment::IndexFromEnd(_)),
+        ) => {
+            let index = resolve_index(values.len(), segment)?;
+            let value = Tag::Long(*values.get(index).ok_or(TagPathError::IndexOutOfRange)?);
+            resolve_owned_segments(&value, rest)
+        }
+        (Tag::Compound(_), PathSegment::Index(_) | PathSegment::IndexFromEnd(_))
+        | (Tag::List(_), PathSegment::Key(_))
+        | (
+            Tag::ByteArray(_) | Tag::ShortArray(_) | Tag::IntArray(_) | Tag::LongArray(_),
+            PathSegment::Key(_),
+        ) => Err(TagPathError::TypeMismatch),
+        (_, PathSegment::Append) => Err(TagPathError::NotFound),
+        _ => Err(TagPathError::NotContainer),
+    }
+}
+
+fn resolve_index(len: usize, segment: &PathSegment) -> Result<usize, TagPathError> {
     match segment {
         PathSegment::Index(index) => Ok(*index),
         PathSegment::IndexFromEnd(offset) => len
             .checked_sub(*offset)
             .filter(|index| *index < len)
             .ok_or(TagPathError::IndexOutOfRange),
-        _ => unreachable!("only list index segments are resolved here"),
+        _ => unreachable!("only index segments are resolved here"),
     }
+}
+
+fn resolve_insert_index(len: usize, segment: &PathSegment) -> Result<usize, TagPathError> {
+    let index = match segment {
+        PathSegment::Index(index) => *index,
+        PathSegment::IndexFromEnd(offset) => len
+            .checked_sub(*offset)
+            .ok_or(TagPathError::IndexOutOfRange)?,
+        _ => unreachable!("only index segments are resolved here"),
+    };
+    if index > len {
+        return Err(TagPathError::IndexOutOfRange);
+    }
+    Ok(index)
 }
 
 fn append(list: &mut TagList, value: Tag) -> Result<(), TagPathError> {
@@ -489,6 +687,29 @@ mod tests {
         assert!(TagPath::parse("$.Items[-4]")
             .unwrap()
             .resolve(&root)
+            .is_err());
+    }
+
+    #[test]
+    fn array_indices_resolve_and_edit_primitive_elements() {
+        let mut root = Tag::Compound(TagCompound::new());
+        if let Tag::Compound(compound) = &mut root {
+            compound.add("Longs", Tag::LongArray(vec![5, 6, 7]));
+        }
+
+        let middle = TagPath::parse("$.Longs[1]").unwrap();
+        assert_eq!(middle.resolve_owned(&root).unwrap(), Tag::Long(6));
+        middle.replace(&mut root, Tag::Long(42)).unwrap();
+        assert_eq!(middle.resolve_owned(&root).unwrap(), Tag::Long(42));
+
+        let last = TagPath::parse("$.Longs[-1]").unwrap();
+        assert_eq!(last.resolve_owned(&root).unwrap(), Tag::Long(7));
+        last.replace(&mut root, Tag::Long(99)).unwrap();
+        assert_eq!(last.resolve_owned(&root).unwrap(), Tag::Long(99));
+        assert!(last.replace(&mut root, Tag::Int(1)).is_err());
+        assert!(TagPath::parse("$.Longs[-4]")
+            .unwrap()
+            .resolve_owned(&root)
             .is_err());
     }
 

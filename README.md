@@ -70,6 +70,8 @@ cargo build --release
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data' --merge '{GameRules:{doDaylightCycle:0b}}'
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.OldTag' --remove
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Inventory[-1].Count' --print
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Longs[5]' --set '42L'
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Longs[-1]' --setvalue '99'
 .\target\release\nbtutil.exe --path new.dat --create '{LevelName:"New World"}'
 
 # 新增：机器 JSON、输出截断、友好错误和备份策略
@@ -77,12 +79,13 @@ cargo build --release
 .\target\release\nbtutil.exe --path level.dat --printtree --max-output 120 --friendly-errors
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --set '20s' --backup timestamp
 
-# 新增：显式小端 NBT、安全删除文件；所有失败均返回非零退出码
+# 新增：自动/显式小端 NBT、安全删除文件；所有失败均返回非零退出码
+.\target\release\nbtutil.exe --path little.nbt --tag-path '$.Data.Value' --set '42'
 .\target\release\nbtutil.exe --path little.nbt --tag-path '$.Data.Value' --set '42' --byte-order little
 .\target\release\nbtutil.exe --path old.dat --delete-file --backup timestamp
 ```
 
-`nbtutil` 默认保留原 NDesk 风格选项和输出文本；新增格式、备份和输出策略均为显式 opt-in。文件不存在、路径未匹配和编辑失败在默认模式下也会返回非零退出码。完整 CLI 参考见 [docs/cli.md](docs/cli.md)，行为一致性说明见 [docs/rust-port.md](docs/rust-port.md)。独立小端 NBT 可通过 `--byte-order little` 读写；Bedrock `level.dat` 头部和 LevelDB 世界存档仍不受支持，评估见 [docs/bedrock-nbt-assessment.md](docs/bedrock-nbt-assessment.md)。
+`nbtutil` 默认保留原 NDesk 风格选项和输出文本；备份和输出策略为显式 opt-in，字节序默认自动识别。文件不存在、路径未匹配和编辑失败在默认模式下也会返回非零退出码。完整 CLI 参考见 [docs/cli.md](docs/cli.md)，行为一致性说明见 [docs/rust-port.md](docs/rust-port.md)。独立小端 NBT 默认自动识别，也可通过 `--byte-order little` 显式读写；列表和数组支持负索引，`LongArray[5]` 可直接编辑，每次单文件修改保存前都会执行即时校验。Bedrock `level.dat` 头部和 LevelDB 世界存档仍不受支持，评估见 [docs/bedrock-nbt-assessment.md](docs/bedrock-nbt-assessment.md)。
 
 ## Windows 安装包
 

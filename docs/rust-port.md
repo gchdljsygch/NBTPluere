@@ -51,15 +51,16 @@ cargo build --release
 * Windows 控制台换行使用 CRLF，与原版 `Console.WriteLine` 一致
 * 成功退出码为 0；参数、读取、路径和操作失败退出码为 1，选项解析、标签路径或保存失败退出码为 2。这是为修复“失败伪装成成功”而做的兼容性调整
 
-新增功能均为 opt-in，完整语法见 [`cli.md`](cli.md)：
+新增功能尽量保持旧行为兼容，完整语法见 [`cli.md`](cli.md)：
 
-* `--tag-path` 使用独立标签路径语法（`$`、点号、引号键、正/负列表下标、`[+]`），不改变 `--path`；对 `--print`、`--printtree` 和 SNBT 编辑命令都生效
+* `--tag-path` 使用独立标签路径语法（`$`、点号、引号键、正/负列表与数组下标、`[+]`），不改变 `--path`；对 `--print`、`--printtree`、`--setvalue` 和 SNBT 编辑命令都生效，支持直接修改 `LongArray[5]`
 * `--set`、`--remove`、`--create`、`--merge` 接收/操作 SNBT
 * `--machine-json` 只输出一条机器可读 JSON，并返回非零退出码表示失败
 * `--max-output` 截断人类可读标签输出；`--friendly-errors` 只切换为简洁错误文案，所有模式的失败都返回非零退出码
 * `--backup=bak|timestamp|never` 与 `--backup-dir` 配置备份，默认仍为 `.bak`
 * `--delete-file` 按备份策略备份后删除单个普通文件，拒绝通配符、目录和不存在的路径
-* `--byte-order=big|little` 显式选择独立 NBT 载荷字节序，默认大端；不会解析 Bedrock `level.dat` 头部或 LevelDB 容器
+* `--byte-order=auto|big|little` 选择独立 NBT 载荷字节序，默认自动识别并保留小端；不会解析 Bedrock `level.dat` 头部或 LevelDB 容器
+* 单文件或 region chunk 编辑在原子保存前执行序列化/重新解析校验，失败时不写盘；机器 JSON 通过 `validated:true` 报告成功
 * SNBT 明确拒绝非标准的 `[F;...]`/`[D;...]` 数组语法，避免静默生成字符串列表
 
 平台说明：在部分 Windows/国内网络下 crates.io 的证书吊销查询会失败，仓库根目录的 `.cargo/config.toml` 已关闭 Cargo 的吊销检查（见该文件注释）。

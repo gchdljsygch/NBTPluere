@@ -126,6 +126,14 @@ pub fn create_node_for_path(path: &str) -> Option<NodeKind> {
 }
 
 pub fn create_node_for_path_with_order(path: &str, order: ByteOrder) -> Option<NodeKind> {
+    create_node_for_path_with_order_mode(path, Some(order))
+}
+
+/// Creates a node while optionally auto-detecting standalone NBT byte order.
+pub fn create_node_for_path_with_order_mode(
+    path: &str,
+    order: Option<ByteOrder>,
+) -> Option<NodeKind> {
     create_node(registered_type(path)?, path, order)
 }
 
@@ -139,29 +147,36 @@ fn registered_type(path: &str) -> Option<FileType> {
 
 /// Explicit opens validate the entire file once, including unregistered extensions.
 /// The node retains that tree until expansion or refresh.
-pub(crate) fn open_document_with_order(path: &str, order: ByteOrder) -> Option<NodeKind> {
-    open_document_result_with_order(path, order).ok()
-}
-
-pub(crate) fn open_document_result_with_order(
+pub(crate) fn open_document_result_with_order_mode(
     path: &str,
-    order: ByteOrder,
+    order: Option<ByteOrder>,
 ) -> Result<NodeKind, StoreError> {
     match registered_type(path).unwrap_or(FileType::NbtFile) {
         FileType::NbtFile => {
-            let (nbt, compression) = nbt_format::compression::load_tree_file_auto_with_order(
-                path, order,
-            )
-            .map_err(|source| StoreError::ReadFile {
-                path: Path::new(path).to_path_buf(),
-                source,
-            })?;
+            let (nbt, compression, byte_order) =
+                match order {
+                    Some(order) => {
+                        let (nbt, compression) =
+                            nbt_format::compression::load_tree_file_auto_with_order(path, order)
+                                .map_err(|source| StoreError::ReadFile {
+                                    path: Path::new(path).to_path_buf(),
+                                    source,
+                                })?;
+                        (nbt, compression, order)
+                    }
+                    None => nbt_format::compression::load_tree_file_auto_detect(path).map_err(
+                        |source| StoreError::ReadFile {
+                            path: Path::new(path).to_path_buf(),
+                            source,
+                        },
+                    )?,
+                };
             let tree = crate::tree_to_shared(&nbt)
                 .ok_or_else(|| StoreError::NoFileRoot(Path::new(path).to_path_buf()))?;
             Ok(NodeKind::NbtFile {
                 path: Path::new(path).to_owned(),
                 compression,
-                byte_order: order,
+                byte_order,
                 tree: Some(tree),
             })
         }
@@ -170,9 +185,9 @@ pub(crate) fn open_document_result_with_order(
     }
 }
 
-fn create_node(file_type: FileType, path: &str, order: ByteOrder) -> Option<NodeKind> {
+fn create_node(file_type: FileType, path: &str, order: Option<ByteOrder>) -> Option<NodeKind> {
     match file_type {
-        FileType::NbtFile => open_nbt_file_with_order(path, order),
+        FileType::NbtFile => open_nbt_file_with_order_mode(path, order),
         FileType::RegionFile => Some(NodeKind::RegionFile {
             path: Path::new(path).to_path_buf(),
             region: None,
@@ -192,12 +207,21 @@ pub fn open_nbt_file(path: &str) -> Option<NodeKind> {
 }
 
 pub fn open_nbt_file_with_order(path: &str, order: ByteOrder) -> Option<NodeKind> {
-    let compression =
-        nbt_format::compression::probe_tree_file_with_order(Path::new(path), order).ok()?;
+    open_nbt_file_with_order_mode(path, Some(order))
+}
+
+pub fn open_nbt_file_with_order_mode(path: &str, order: Option<ByteOrder>) -> Option<NodeKind> {
+    let (compression, byte_order) = match order {
+        Some(order) => (
+            nbt_format::compression::probe_tree_file_with_order(Path::new(path), order).ok()?,
+            order,
+        ),
+        None => nbt_format::compression::probe_tree_file_auto(Path::new(path)).ok()?,
+    };
     Some(NodeKind::NbtFile {
         path: Path::new(path).to_path_buf(),
         compression,
-        byte_order: order,
+        byte_order,
         tree: None,
     })
 }

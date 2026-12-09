@@ -1,6 +1,6 @@
 # `nbtutil` CLI 参考
 
-`nbtutil` 默认保留旧 NDesk 风格选项和文本输出。新增格式、备份和输出策略均为显式选项；自本次复测修复起，所有模式的实际失败都返回非零退出码。
+`nbtutil` 默认保留旧 NDesk 风格选项和文本输出。备份和输出策略为显式选项，字节序默认自动识别；自本次复测修复起，所有模式的实际失败都返回非零退出码。
 
 ## 文件路径与标签路径
 
@@ -16,10 +16,14 @@
 | `$["a.b"]` 或 `$['a.b']` | 选择包含点号等字符的键 |
 | `$.Inventory[0]` | 选择列表元素 |
 | `$.Inventory[-1]` | 从列表末尾选择元素 |
+| `$.Longs[5]` | 选择 `LongArray` 的第 5 个元素 |
+| `$.Longs[-1]` | 从数组末尾选择元素 |
 | `$.Inventory[+]` | 向列表追加，仅用于 `create` |
 | `Player.Health` | 可省略 `$` 的简写 |
 
 标签路径不参与文件系统通配符解析，也不会改变 `--path` 的 `/`、`\`、`*`、`**` 行为。路径不存在时命令会失败，不会静默回退到根节点。
+
+列表以及 `ByteArray`、`ShortArray`、`IntArray`、`LongArray` 都支持正、负索引。数组元素是标量，可直接用于 `--print`、`--set` 和 `--setvalue`；替换数组元素时必须保持元素类型不变。
 
 ## SNBT 编辑命令
 
@@ -28,6 +32,10 @@
 ```powershell
 # 替换标签，允许改变 compound 成员的标签类型
 nbtutil --path level.dat --tag-path '$.Data.Player.Health' --set '20s'
+
+# 直接修改 LongArray 元素；负索引从数组末尾计数
+nbtutil --path level.dat --tag-path '$.Data.Longs[5]' --set '42L'
+nbtutil --path level.dat --tag-path '$.Data.Longs[-1]' --setvalue '99'
 
 # 在 compound 中创建新标签
 nbtutil --path level.dat --tag-path '$.Data.Player.Metadata' --create '{Flags:[B;1b,0b],Name:"Alex"}'
@@ -73,6 +81,7 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Health' --print --machine-jso
 
 - 标准输出只包含一条 JSON；人类可读的进度、`OK` 和汇总不会输出。
 - `results[].type` 显式说明 NBT 类型；`byte` 和字节数组按有符号数值输出。
+- 成功的编辑结果包含 `results[].validated:true`，表示保存前即时校验已通过。
 - 非有限浮点数输出为字符串，避免生成非法 JSON。
 - 参数、标签路径、读取或操作失败时返回 `{"ok":false,...}`，进程退出码非零；读取失败会在 `results[].error` 中保留具体原因。
 - `--json-machine` 是 `--machine-json` 的别名。
@@ -90,6 +99,12 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Health' --set 'bad' --friendl
 `--max-output 0` 表示不截断。截断按 Unicode 字符计数，不影响文件内容。
 
 文件不存在、路径未匹配、NBT 读取失败、标签路径不存在和编辑失败在默认文本模式、`--friendly-errors` 与 `--machine-json` 下都会返回非零退出码。`--friendly-errors` 只改变错误文案，不再单独控制退出码。
+
+## 单文件即时校验
+
+每次修改单个 NBT 文件或 region chunk 后，CLI 会在原子保存前将当前树按原字节序序列化并重新解析。序列化失败、根标签丢失或载荷无法读回时，该文件不会保存，也不会创建备份；通配符批次中的其他文件仍会继续处理。
+
+机器 JSON 的成功编辑结果会包含 `"validated":true`。只读命令不执行保存前校验，也不会添加该字段。
 
 ## 备份策略
 
@@ -123,15 +138,21 @@ nbtutil --path test.dat --delete-file --backup timestamp --backup-dir backups
 
 ## 字节序
 
-独立 NBT 载荷默认按 Java 大端格式读写。处理小端 NBT 时必须显式声明：
+独立 NBT 载荷默认使用 `--byte-order auto`，自动识别可辨识的小端文件，并在保存时保留识别到的字节序：
 
 ```powershell
-nbtutil --path little.nbt --tag-path '$.Data.Value' --print --byte-order little
+nbtutil --path little.nbt --tag-path '$.Data.Value' --print
+nbtutil --path little.nbt --tag-path '$.Data.Value' --set '42'
+nbtutil --path little.nbt --tag-path '$.Data.Value' --print --byte-order auto
+
+# 需要强制指定时仍可使用显式字节序
 nbtutil --path little.nbt --tag-path '$.Data.Value' --set '42' --byte-order little
 nbtutil --path new-little.nbt --create '{Value:42}' --byte-order little
 ```
 
-`--byte-order big`（别名 `be`）是默认值，`little`（别名 `le`）用于小端载荷。该选项只改变 NBT 载荷的数值、数组和字符串长度字节序，不会把 Bedrock `level.dat` 的 8 字节头或 LevelDB 容器当作普通 NBT 解析。
+`--byte-order big`（别名 `be`）和 `little`（别名 `le`）用于强制指定字节序。自动识别覆盖未压缩、gzip、zlib 和 deflate 载荷；空名称、全零数值等文件在两种字节序下可能完全同构，此时按 Java 兼容的大端默认值处理。新建文件在 `auto` 模式下默认写入大端。
+
+该选项只改变 NBT 载荷的数值、数组和字符串长度字节序，不会把 Bedrock `level.dat` 的 8 字节头或 LevelDB 容器当作普通 NBT 解析。
 
 ## 退出码
 
@@ -143,4 +164,4 @@ nbtutil --path new-little.nbt --create '{Value:42}' --byte-order little
 
 ## Bedrock
 
-当前版本支持显式 `--byte-order little` 读写独立小端 NBT 载荷，但不支持 Bedrock `level.dat` 的 8 字节头部、非 compound 根或 LevelDB 世界存档。默认大端模式仍会拒绝可识别的未压缩或压缩小端 NBT，避免把文件按大端解析后写坏。由于空名称、全零数值等文件在两种字节序下可能完全同构，自动探测不能保证识别所有小端样本；处理此类文件时必须显式选择字节序。格式差异和后续工作见 [Bedrock 小端 NBT 支持评估](bedrock-nbt-assessment.md)。
+当前版本支持自动识别和显式 `--byte-order little` 读写独立小端 NBT 载荷，但不支持 Bedrock `level.dat` 的 8 字节头部、非 compound 根或 LevelDB 世界存档。自动模式会保留识别到的字节序；显式 `--byte-order big` 仍会拒绝可识别的小端 NBT，避免把文件按大端解析后写坏。由于空名称、全零数值等文件在两种字节序下可能完全同构，自动探测不能保证识别所有小端样本；处理此类文件时必须显式选择字节序。格式差异和后续工作见 [Bedrock 小端 NBT 支持评估](bedrock-nbt-assessment.md)。

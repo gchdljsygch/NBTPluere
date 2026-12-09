@@ -36,8 +36,9 @@ pub mod tag;
 
 pub use compound::TagCompound;
 pub use compression::{
-    compress_bytes, decompress_bytes, load_tree_file, load_tree_file_with_order, save_tree_file,
-    save_tree_file_with_options, save_tree_file_with_order, CompressionType,
+    compress_bytes, decompress_bytes, load_tree_file, load_tree_file_auto_detect,
+    load_tree_file_with_order, probe_tree_file_auto, save_tree_file, save_tree_file_with_options,
+    save_tree_file_with_order, CompressionType,
 };
 pub use error::{NbtError, RegionError, Result};
 pub use io::{read_tag_value, write_tag_value, ByteOrder, NbtTree};

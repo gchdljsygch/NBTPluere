@@ -271,7 +271,7 @@ pub(super) const fn zh_cn(key: Key) -> &'static str {
         Key::CliFriendlyErrors => "失败时打印错误",
         Key::CliBackup => "备份：bak（默认）, timestamp 或 never",
         Key::CliBackupDir => "备份文件目录",
-        Key::CliByteOrder => "NBT 字节序: big (默认) 或 little",
+        Key::CliByteOrder => "NBT 字节序: auto (默认), big 或 little",
         Key::CliInvalidValue => "选项“-{0}”的值无效：{1}",
         Key::CliFriendlyError => "错误：{0}",
         Key::CliInvalidTagPath => "标签路径无效：{0}",
@@ -287,6 +287,7 @@ pub(super) const fn zh_cn(key: Key) -> &'static str {
         Key::CliNoCommand => "未指定命令",
         Key::CliNoTagRoot => "节点没有 NBT 根标签",
         Key::CliMissingSnbt => "缺少 SNBT 值",
+        Key::CliValidationFailed => "NBT 数据无效：{0}",
         Key::CliInvalidBackup => "备份 {0} 无效 (bak, timestamp 或 never)",
         Key::CliHelp => "打印此帮助信息",
     }

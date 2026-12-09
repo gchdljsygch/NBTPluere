@@ -8,10 +8,12 @@ mod options;
 mod output;
 
 use nbt_model::format::{
-    delete_file_with_options, BackupPolicy, CompressionType, NbtTree, SaveOptions, Tag,
+    delete_file_with_options, BackupPolicy, ByteOrder, CompressionType, NbtError, NbtTree,
+    SaveOptions, Tag,
 };
 use nbt_model::{
-    shared_to_tag, tree_to_shared, NbtPathEnumerator, NodeId, NodeKind, NodeStore, TagPath,
+    shared_to_tag, tree_from_shared, tree_to_shared, NbtPathEnumerator, NodeId, NodeKind,
+    NodeStore, TagPath,
 };
 use nbt_text::{I18n, Key};
 use operations::{can_process, process};
@@ -126,7 +128,7 @@ fn run(args: &[String]) -> i32 {
 
     let mut store = NodeStore::new();
     store.set_save_options(save_options);
-    store.set_open_byte_order(options.byte_order);
+    store.set_open_byte_order_mode(options.byte_order);
     let enumerator = NbtPathEnumerator::new(path);
     let (mut targets, path_errors) = enumerator.enumerate_with_errors(&mut store);
     if targets.is_empty()
@@ -138,7 +140,7 @@ fn run(args: &[String]) -> i32 {
         let root = store.add_root(NodeKind::NbtFile {
             path: path.into(),
             compression: CompressionType::GZip,
-            byte_order: options.byte_order,
+            byte_order: options.byte_order.unwrap_or(ByteOrder::Big),
             tree: tree_to_shared(&tree),
         });
         targets.push(root);
@@ -209,6 +211,27 @@ fn run(args: &[String]) -> i32 {
         }
 
         let root = root_of(&store, target);
+        let validated = command_edits_document(options.command) && store.is_modified(root);
+        if validated {
+            if let Err(error) = validate_root(&store, root) {
+                let message = i18n.format(Key::CliValidationFailed, &[&error.render(i18n)]);
+                emit(&options, &i18n.format(Key::CliApply, &[&node_path]));
+                if options.friendly_errors {
+                    let detail = format!("{node_path}: {message}");
+                    eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&detail]));
+                }
+                fail_count += 1;
+                if options.machine_json {
+                    machine_fail += 1;
+                    results.push(json!({
+                        "path": node_path,
+                        "ok": false,
+                        "error": message,
+                    }));
+                }
+                continue;
+            }
+        }
         if let Err(error) = store.save(root) {
             let message = error.render(i18n);
             if options.machine_json {
@@ -227,6 +250,9 @@ fn run(args: &[String]) -> i32 {
         if options.machine_json {
             machine_success += 1;
             let mut result = json!({"path": node_path, "ok": true});
+            if validated {
+                result["validated"] = json!(true);
+            }
             add_machine_value(&mut result, &store, target, &tag_path, &options);
             results.push(result);
         }
@@ -337,9 +363,9 @@ fn add_machine_value(
         return;
     };
     let root = shared_to_tag(&root);
-    if let Ok(tag) = path.resolve(&root) {
-        result["type"] = json!(tag_type_name(tag));
-        result["value"] = tag_to_json(tag);
+    if let Ok(tag) = path.resolve_owned(&root) {
+        result["type"] = json!(tag_type_name(&tag));
+        result["value"] = tag_to_json(&tag);
     }
 }
 
@@ -430,9 +456,82 @@ fn can_create_missing_file(path: &str) -> bool {
         && !std::path::Path::new(path).exists()
 }
 
+fn command_edits_document(command: Command) -> bool {
+    matches!(
+        command,
+        Command::SetValue
+            | Command::SetList
+            | Command::Set
+            | Command::Remove
+            | Command::Create
+            | Command::Merge
+    )
+}
+
+fn validate_root(store: &NodeStore, root: NodeId) -> Result<(), NbtError> {
+    match store.kind(root) {
+        NodeKind::NbtFile {
+            tree: Some(tree),
+            byte_order,
+            ..
+        } => validate_tree(&tree_from_shared(tree), *byte_order),
+        NodeKind::RegionChunk {
+            tree: Some(tree), ..
+        } => validate_tree(&tree_from_shared(tree), ByteOrder::Big),
+        NodeKind::RegionFile { .. } | NodeKind::CubicRegion { .. } => {
+            for child in store.children(root) {
+                if !store.is_modified(*child) {
+                    continue;
+                }
+                if let NodeKind::RegionChunk {
+                    tree: Some(tree), ..
+                } = store.kind(*child)
+                {
+                    validate_tree(&tree_from_shared(tree), ByteOrder::Big)?;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_tree(tree: &NbtTree, byte_order: ByteOrder) -> Result<(), NbtError> {
+    let mut bytes = Vec::new();
+    tree.write_to_with_order(&mut bytes, byte_order)?;
+    let parsed = NbtTree::read_from_with_order(&mut bytes.as_slice(), byte_order)?;
+    if !parsed.has_root() {
+        return Err(NbtError::NoRoot);
+    }
+    Ok(())
+}
+
 fn root_of(store: &NodeStore, mut id: NodeId) -> NodeId {
     while let Some(parent) = store.parent(id) {
         id = parent;
     }
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nbt_model::format::TagCompound;
+
+    #[test]
+    fn validation_rejects_payloads_that_cannot_be_read_back() {
+        let mut root = TagCompound::new();
+        root.add("text", Tag::String("x".repeat(40000)));
+        let tree = NbtTree::with_root("", root);
+        let error = validate_tree(&tree, ByteOrder::Big).unwrap_err();
+        assert!(matches!(error, NbtError::NegativeLength), "{error:?}");
+    }
+
+    #[test]
+    fn validation_accepts_normal_little_endian_payloads() {
+        let mut root = TagCompound::new();
+        root.add("value", Tag::Int(42));
+        let tree = NbtTree::with_root("", root);
+        assert!(validate_tree(&tree, ByteOrder::Little).is_ok());
+    }
 }

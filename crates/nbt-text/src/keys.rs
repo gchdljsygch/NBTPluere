@@ -283,7 +283,7 @@ define_keys! {
     CliFriendlyErrors => "Print concise errors on failure",
     CliBackup => "Backup mode: bak (default), timestamp, or never",
     CliBackupDir => "Directory in which backups are stored",
-    CliByteOrder => "Standalone NBT payload byte order: big (default) or little",
+    CliByteOrder => "Standalone NBT payload byte order: auto (default), big, or little",
     CliInvalidValue => "Invalid value for option '-{0}': {1}",
     CliFriendlyError => "Error: {0}",
     CliInvalidTagPath => "invalid tag path: {0}",
@@ -299,6 +299,7 @@ define_keys! {
     CliNoCommand => "No command selected",
     CliNoTagRoot => "The selected node has no NBT tag root",
     CliMissingSnbt => "Missing SNBT value",
+    CliValidationFailed => "NBT validation failed: {0}",
     CliInvalidBackup => "invalid backup mode '{0}' (expected bak, timestamp, or never)",
     CliHelp => "Print this help message",
 }

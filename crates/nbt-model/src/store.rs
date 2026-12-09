@@ -157,7 +157,7 @@ pub struct NodeStore {
     virtual_root_display: String,
     pending_errors: std::collections::VecDeque<StoreError>,
     save_options: SaveOptions,
-    open_byte_order: ByteOrder,
+    open_byte_order: Option<ByteOrder>,
 }
 
 pub struct ExpandSet(pub std::collections::HashMap<String, ExpandSet>);
@@ -178,7 +178,7 @@ impl NodeStore {
             virtual_root_display: String::new(),
             pending_errors: Default::default(),
             save_options: SaveOptions::default(),
-            open_byte_order: ByteOrder::Big,
+            open_byte_order: Some(ByteOrder::Big),
         }
     }
 
@@ -188,10 +188,20 @@ impl NodeStore {
 
     /// Selects the byte order for subsequently opened standalone NBT files.
     pub fn set_open_byte_order(&mut self, order: ByteOrder) {
+        self.open_byte_order = Some(order);
+    }
+
+    /// `None` enables automatic byte-order detection for subsequently opened
+    /// standalone NBT files.
+    pub fn set_open_byte_order_mode(&mut self, order: Option<ByteOrder>) {
         self.open_byte_order = order;
     }
 
     pub fn open_byte_order(&self) -> ByteOrder {
+        self.open_byte_order.unwrap_or(ByteOrder::Big)
+    }
+
+    pub fn open_byte_order_mode(&self) -> Option<ByteOrder> {
         self.open_byte_order
     }
 
@@ -309,7 +319,8 @@ impl NodeStore {
                     path: PathBuf::from(path),
                 })
             } else if Path::new(path).is_file() {
-                let created = registry::open_document_with_order(path, self.open_byte_order);
+                let created =
+                    registry::open_document_result_with_order_mode(path, self.open_byte_order).ok();
                 if created.is_none() {
                     fail_count += 1;
                 }
@@ -770,7 +781,7 @@ impl NodeStore {
                         }
                         for file in files {
                             let text = file.to_string_lossy().into_owned();
-                            if let Some(kind) = registry::create_node_for_path_with_order(
+                            if let Some(kind) = registry::create_node_for_path_with_order_mode(
                                 &text,
                                 self.open_byte_order,
                             ) {

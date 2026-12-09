@@ -1,7 +1,7 @@
 use crate::options::{Command, Options};
 use crate::output::out_line;
 use nbt_model::format::{json, snbt, Tag};
-use nbt_model::shared::{tag_to_shared, tag_type};
+use nbt_model::shared::{shared_to_tag, tag_to_shared, tag_type};
 use nbt_model::store::{parse_tag_text, NodeKind};
 use nbt_model::{
     default_tag_shared, NodeId, NodeStore, PathSegment, TagPath, TagPathError, TagType,
@@ -46,24 +46,28 @@ impl OperationError {
     }
 }
 
+fn tag_type_key(tag_type: TagType) -> Option<&'static str> {
+    match tag_type {
+        TagType::Byte => Some("b"),
+        TagType::Short => Some("s"),
+        TagType::Int => Some("i"),
+        TagType::Long => Some("l"),
+        TagType::Float => Some("f"),
+        TagType::Double => Some("d"),
+        TagType::String => Some("T"),
+        TagType::ByteArray => Some("B"),
+        TagType::IntArray => Some("I"),
+        TagType::ShortArray => Some("S"),
+        TagType::LongArray => Some("L"),
+        TagType::List => Some("L"),
+        TagType::Compound => Some("C"),
+        TagType::End => None,
+    }
+}
+
 fn type_key(store: &NodeStore, id: NodeId) -> Option<&'static str> {
     match store.kind(id) {
-        NodeKind::Tag { tag } => match tag_type(tag) {
-            TagType::Byte => Some("b"),
-            TagType::Short => Some("s"),
-            TagType::Int => Some("i"),
-            TagType::Long => Some("l"),
-            TagType::Float => Some("f"),
-            TagType::Double => Some("d"),
-            TagType::String => Some("T"),
-            TagType::ByteArray => Some("B"),
-            TagType::IntArray => Some("I"),
-            TagType::ShortArray => Some("S"),
-            TagType::LongArray => Some("L"),
-            TagType::List => Some("L"),
-            TagType::Compound => Some("C"),
-            TagType::End => None,
-        },
+        NodeKind::Tag { .. } => store.tag_type_of(id).and_then(tag_type_key),
         NodeKind::NbtFile { .. } => Some("N"),
         NodeKind::RegionFile { .. } => Some("R"),
         NodeKind::RegionChunk { .. } => Some("r"),
@@ -80,6 +84,20 @@ fn print_node(store: &NodeStore, id: NodeId, options: &Options, i18n: I18n) -> S
         format!("<{key}> {}", store.node_text(id).render(i18n))
     } else {
         store.node_text(id).render(i18n)
+    };
+    truncate_output(&text, options.max_output)
+}
+
+fn print_owned_tag(tag: &Tag, options: &Options, i18n: I18n) -> String {
+    let Some(key) = tag_type_key(tag.tag_type()) else {
+        return String::new();
+    };
+    let shared = tag_to_shared(tag);
+    let text = nbt_model::NodeText::tag(None, &shared).render(i18n);
+    let text = if options.show_types {
+        format!("<{key}> {text}")
+    } else {
+        text
     };
     truncate_output(&text, options.max_output)
 }
@@ -119,7 +137,11 @@ pub(super) fn can_process(store: &NodeStore, id: NodeId, options: &Options) -> b
     match options.command {
         Command::Print | Command::PrintTree => true,
         Command::SetValue => {
-            store.is_tag_node(id) && store.can_edit_node(id) && !is_array_node(store, id)
+            if options.tag_path.is_some() {
+                store.document_root_tag(id).is_some()
+            } else {
+                store.is_tag_node(id) && store.can_edit_node(id) && !is_array_node(store, id)
+            }
         }
         Command::SetList => store.tag_type_of(id) == Some(TagType::List),
         Command::Set | Command::Remove | Command::Create | Command::Merge => {
@@ -142,15 +164,27 @@ pub(super) fn process(
         Command::Print => {
             let path = TagPath::parse(options.tag_path.as_deref().unwrap_or("$"))
                 .map_err(|error| OperationError::Message(error.to_string()))?;
-            let selected = select_tag_path_node(store, id, &path, i18n)?;
-            emit(options, &print_node(store, selected, options, i18n));
-            if store.is_container_type(selected) {
-                let children = store.children(selected).to_vec();
-                for child in children {
-                    emit(
-                        options,
-                        &format!(" | {}", print_node(store, child, options, i18n)),
-                    );
+            match select_tag_path_node(store, id, &path, i18n) {
+                Ok(selected) => {
+                    emit(options, &print_node(store, selected, options, i18n));
+                    if store.is_container_type(selected) {
+                        let children = store.children(selected).to_vec();
+                        for child in children {
+                            emit(
+                                options,
+                                &format!(" | {}", print_node(store, child, options, i18n)),
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
+                    let root = store
+                        .document_root_tag(id)
+                        .ok_or(OperationError::NoTagRoot)?;
+                    let tag = path
+                        .resolve_owned(&shared_to_tag(&root))
+                        .map_err(|error| OperationError::Message(error.to_string()))?;
+                    emit(options, &print_owned_tag(&tag, options, i18n));
                 }
             }
             Ok(())
@@ -158,18 +192,53 @@ pub(super) fn process(
         Command::PrintTree => {
             let path = TagPath::parse(options.tag_path.as_deref().unwrap_or("$"))
                 .map_err(|error| OperationError::Message(error.to_string()))?;
-            let selected = select_tag_path_node(store, id, &path, i18n)?;
-            print_subtree(store, selected, "", true, options, i18n);
+            match select_tag_path_node(store, id, &path, i18n) {
+                Ok(selected) => print_subtree(store, selected, "", true, options, i18n),
+                Err(_) => {
+                    let root = store
+                        .document_root_tag(id)
+                        .ok_or(OperationError::NoTagRoot)?;
+                    let tag = path
+                        .resolve_owned(&shared_to_tag(&root))
+                        .map_err(|error| OperationError::Message(error.to_string()))?;
+                    emit(
+                        options,
+                        &format!(" + {}", print_owned_tag(&tag, options, i18n)),
+                    );
+                }
+            }
             Ok(())
         }
         Command::SetValue => {
             let Some(value) = options.values.first() else {
                 return Err(OperationError::MissingValue);
             };
-            store
-                .parse_tag_value(id, value)
-                .then_some(())
-                .ok_or(OperationError::InvalidTagValue)
+            if let Some(tag_path) = options.tag_path.as_deref() {
+                let path = TagPath::parse(tag_path)
+                    .map_err(|error| OperationError::Message(error.to_string()))?;
+                let root = store
+                    .document_root_tag(id)
+                    .ok_or(OperationError::NoTagRoot)?;
+                let mut root_tag = shared_to_tag(&root);
+                let selected = path
+                    .resolve_owned(&root_tag)
+                    .map_err(|error| OperationError::Message(error.to_string()))?;
+                let selected_shared = tag_to_shared(&selected);
+                if !parse_tag_text(&selected_shared, value) {
+                    return Err(OperationError::InvalidTagValue);
+                }
+                path.replace(&mut root_tag, shared_to_tag(&selected_shared))
+                    .map_err(|error| OperationError::Message(error.to_string()))?;
+                store
+                    .replace_document_root_tag(id, tag_to_shared(&root_tag))
+                    .map_err(|error| OperationError::Message(error.render(i18n)))?;
+                Ok(())
+            } else {
+                store
+                    .parse_tag_value(id, value)
+                    .then_some(())
+                    .ok_or(OperationError::InvalidTagValue)
+            }
         }
         Command::SetList => {
             if !store.clear_list(id) && store.tag_count(id) > 0 {
