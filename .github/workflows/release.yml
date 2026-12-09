@@ -1,3 +1,4 @@
+# Touch this file after repository imports so GitHub indexes the workflow.
 name: Release packages
 
 on:
