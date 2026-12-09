@@ -92,6 +92,6 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" dist/* \
               --verify-tag \
-              --title "NBTExplorer $GITHUB_REF_NAME" \
+              --title "NBTPluere $GITHUB_REF_NAME" \
               --generate-notes
           fi

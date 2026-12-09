@@ -1,6 +1,6 @@
-# NBTExplorer Rust 版：架构与行为一致性
+# NBTPluere：架构与行为一致性
 
-本仓库是 [NBTExplorer](https://github.com/jaquadro/NBTExplorer) 的完整 Rust 重写，**Rust 版是主项目**：仓库根目录就是 Cargo 工作区，`cargo build` / `cargo test` 直接可用。行为以原 C#/Substrate 实现为准；该实现原样保留在 [`reference/csharp/`](../reference/csharp/README.md)，仅作参考，不参与构建。
+本仓库是 NBTPluere，一个 [NBTExplorer](https://github.com/jaquadro/NBTExplorer) 的完整 Rust 重写，**Rust 版是主项目**：仓库根目录就是 Cargo 工作区，`cargo build` / `cargo test` 直接可用。行为以原 C#/Substrate 实现为准；该实现原样保留在 [`reference/csharp/`](../reference/csharp/README.md)，仅作参考，不参与构建。
 
 ## 支持的格式
 
@@ -21,7 +21,7 @@
 | `nbt-format` | `crates/nbt-format` | NBT 标签模型、`NbtTree` 读写、压缩、region 文件、JSON 导出、.NET 数字格式化 | Substrate (`Substrate.dll`) |
 | `nbt-model` | `crates/nbt-model` | 节点树（`DataNode`）、容器、能力位、路径、搜索规则、文件类型注册表、自然排序 | `NBTModel` |
 | `nbt-util` | `crates/nbt-util` | 命令行工具 `nbtutil` | `NBTUtil` |
-| `nbt-explorer` | `crates/nbt-explorer` | GUI `nbtexplorer`（eframe/egui） | `NBTExplorer`（WinForms）+ `NBTExplorer.Mac` |
+| `nbt-pluere` | `crates/nbt-pluere` | GUI `nbtpluere`（eframe/egui） | `NBTExplorer`（WinForms）+ `NBTExplorer.Mac` |
 | `xtask` | `crates/xtask` | 跨平台 Release 构建、安装器打包与校验和生成 | 无 |
 
 ## 构建与运行
@@ -31,7 +31,7 @@
 cargo build --release
 
 # GUI
-.\target\release\nbtexplorer.exe [文件或目录 ...]
+.\target\release\nbtpluere.exe [文件或目录 ...]
 
 # 命令行
 .\target\release\nbtutil.exe --path "E:\world\level.dat" --print
@@ -89,8 +89,8 @@ cargo build --release
 
 1. **GUI 框架**：原版为 WinForms（Windows）与 MonoMac（macOS）两套原生 UI；Rust 版是单一跨平台 egui 应用。窗口布局、菜单/工具栏顺序、功能与字符串保持一致，但控件外观、图标渲染、对话框为 egui 模态窗口。规则/替换工具条用带 tooltip 的文字按钮代替原版图标按钮。
 2. **剪贴板**：原版把 `NbtClipboardDataWin` 通过 .NET `BinaryFormatter` 放入 Windows 自定义剪贴板格式（`NBTExplorer.Windows.NbtClipboardDataWin`），跨进程/跨版本不可移植。Rust 版使用文本格式
-   `NBTExplorer1:<base64(name)>:<base64(NBT 字节)>`，可与 Rust 版互相复制粘贴，但**不能**与原版 NBTExplorer 的剪贴板互通。
-3. **设置存储**：原版用 .NET user.config；Rust 版写 `%APPDATA%\NBTExplorer\settings.ini`（非 Windows 为 `$XDG_CONFIG_HOME/nbtexplorer/settings.ini`）。持久化 `RecentFiles`/`RecentDirectories` 两个列表（与原版 `Settings.settings` 相同），另加一个 `[ui] scale` 保存界面缩放。
+   `NBTPluere1:<base64(name)>:<base64(NBT 字节)>`，可与 NBTPluere 互相复制粘贴，但**不能**与原版 NBTExplorer 的剪贴板互通。
+3. **设置存储**：原版用 .NET user.config；NBTPluere 写 `%APPDATA%\NBTPluere\settings.ini`（非 Windows 为 `$XDG_CONFIG_HOME/nbtpluere/settings.ini`）。持久化 `RecentFiles`/`RecentDirectories` 两个列表（与原版 `Settings.settings` 相同），另加一个 `[ui] scale` 保存界面缩放。
 4. **后台操作**。打开、保存、树展开、搜索和替换在后台处理当前文档，包括尚未保存的修改。执行期间可以滚动查看上一次生成的树。操作完成后恢复编辑，并按模型版本更新可见行。
 5. **排序/大小写折叠**：原版使用 .NET 区域性比较（`String.Compare`/`CompareInfo.IndexOf(IgnoreCase)`）。Rust 版用 Unicode 码位排序与 `to_lowercase()` 子串匹配作为近似；ASCII NBT 键完全一致，极端非 ASCII 键的排序可能与特定系统区域设置不同。`NaturalComparer` 的数字分段与空格去除逻辑完整复刻。
 6. **数值解析**：实现了 `NumberStyles.Float | AllowThousands` 的常用子集（前后空白、前导/后置小数点、指数、千位分隔符、NaN/Infinity、溢出视为失败）。极小众格式（如区域设置特有的负号）未覆盖。
@@ -115,7 +115,7 @@ cargo test                 # 全部单元/集成测试
 cargo test -p nbt-format   # NBT 读写、.NET 顺序、压缩、region、JSON、数字格式
 cargo test -p nbt-model    # 节点模型、编辑/保存、region chunk、搜索、替换
 cargo test -p nbt-util     # CLI 端到端（旧命令、SNBT、标签路径、机器 JSON、备份与输出策略）
-cargo test -p nbt-explorer # 十六进制/文本转换
+cargo test -p nbt-pluere # 十六进制/文本转换
 ```
 
 测试覆盖以下行为：
@@ -136,8 +136,8 @@ cargo test -p nbt-explorer # 十六进制/文本转换
 ```powershell
 cargo run -p nbt-util --example make_fixture -- C:\temp\level.dat
 cargo run -p nbt-util --example make_region  -- C:\temp\r.0.0.mca
-.\target\debug\nbtexplorer.exe C:\temp\level.dat
-.\target\debug\nbtexplorer.exe C:\temp\r.0.0.mca
+.\target\debug\nbtpluere.exe C:\temp\level.dat
+.\target\debug\nbtpluere.exe C:\temp\r.0.0.mca
 ```
 
 ## 已知限制

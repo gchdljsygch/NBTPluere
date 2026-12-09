@@ -29,14 +29,14 @@ fn encode_clipboard(data: &ClipboardData) -> String {
     let bytes = serialize_tag_to_bytes(&data.tag).unwrap_or_default();
     let name = data.name.clone().unwrap_or_default();
     format!(
-        "NBTExplorer1:{}:{}",
+        "NBTPluere1:{}:{}",
         base64_encode(name.as_bytes()),
         base64_encode(&bytes)
     )
 }
 
 fn decode_clipboard(text: &str) -> Option<ClipboardData> {
-    let rest = text.trim().strip_prefix("NBTExplorer1:")?;
+    let rest = text.trim().strip_prefix("NBTPluere1:")?;
     let (name_b64, data_b64) = rest.split_once(':')?;
     let name_bytes = base64_decode(name_b64)?;
     let data_bytes = base64_decode(data_b64)?;

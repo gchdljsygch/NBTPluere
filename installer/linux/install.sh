@@ -15,16 +15,16 @@ esac
 install -d "$prefix/bin" \
     "$prefix/share/applications" \
     "$prefix/share/icons/hicolor/256x256/apps" \
-    "$prefix/share/doc/nbtexplorer"
+    "$prefix/share/doc/nbtpluere"
 
-install -m 755 "$script_dir/bin/nbtexplorer" "$prefix/bin/nbtexplorer"
+install -m 755 "$script_dir/bin/nbtpluere" "$prefix/bin/nbtpluere"
 install -m 755 "$script_dir/bin/nbtutil" "$prefix/bin/nbtutil"
-install -m 644 "$script_dir/share/applications/nbtexplorer.desktop" \
-    "$prefix/share/applications/nbtexplorer.desktop"
-install -m 644 "$script_dir/share/icons/hicolor/256x256/apps/nbtexplorer.png" \
-    "$prefix/share/icons/hicolor/256x256/apps/nbtexplorer.png"
-cp -R "$script_dir/share/doc/nbtexplorer/." "$prefix/share/doc/nbtexplorer/"
+install -m 644 "$script_dir/share/applications/nbtpluere.desktop" \
+    "$prefix/share/applications/nbtpluere.desktop"
+install -m 644 "$script_dir/share/icons/hicolor/256x256/apps/nbtpluere.png" \
+    "$prefix/share/icons/hicolor/256x256/apps/nbtpluere.png"
+cp -R "$script_dir/share/doc/nbtpluere/." "$prefix/share/doc/nbtpluere/"
 
-echo "Installed NBTExplorer to $prefix"
-echo "GUI: $prefix/bin/nbtexplorer"
+echo "Installed NBTPluere to $prefix"
+echo "GUI: $prefix/bin/nbtpluere"
 echo "CLI: $prefix/bin/nbtutil"

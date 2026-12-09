@@ -1120,8 +1120,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "nbt-explorer"
-version = "1.0.6"
+name = "nbt-format"
+version = "1.0.7"
+dependencies = [
+ "flate2",
+ "nbt-text",
+ "tempfile",
+]
+
+[[package]]
+name = "nbt-model"
+version = "1.0.7"
+dependencies = [
+ "nbt-format",
+ "nbt-text",
+ "parking_lot",
+]
+
+[[package]]
+name = "nbt-pluere"
+version = "1.0.7"
 dependencies = [
  "arboard",
  "eframe",
@@ -1134,33 +1152,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "nbt-format"
-version = "1.0.6"
-dependencies = [
- "flate2",
- "nbt-text",
- "tempfile",
-]
-
-[[package]]
-name = "nbt-model"
-version = "1.0.6"
-dependencies = [
- "nbt-format",
- "nbt-text",
- "parking_lot",
-]
-
-[[package]]
 name = "nbt-text"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "syn 2.0.119",
 ]
 
 [[package]]
 name = "nbt-util"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "nbt-format",
  "nbt-model",
@@ -2686,7 +2686,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "anyhow",
  "flate2",

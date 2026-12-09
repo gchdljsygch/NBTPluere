@@ -161,7 +161,7 @@ fn lint_directory(dir: &Path) {
 #[test]
 fn application_messages_use_catalogs() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    for name in ["nbt-explorer", "nbt-util", "nbt-model", "nbt-format"] {
+    for name in ["nbt-pluere", "nbt-util", "nbt-model", "nbt-format"] {
         lint_directory(&crates.join(name).join("src"));
     }
 }

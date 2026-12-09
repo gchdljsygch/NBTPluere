@@ -1,6 +1,6 @@
 [package]
 name = "nbt-model"
-description = "NBTExplorer data model: node tree, containers, search rules and file type registry"
+description = "NBTPluere data model: node tree, containers, search rules and file type registry"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

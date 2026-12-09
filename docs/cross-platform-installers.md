@@ -6,9 +6,9 @@
 
 | 目标平台 | 默认格式 | 产物 |
 | --- | --- | --- |
-| Windows x64 | Inno Setup | `NBTExplorer-<版本>-win64-setup.exe` |
-| Linux x86_64 / aarch64 | 便携归档 + DEB | `NBTExplorer-<版本>-linux-<架构>.tar.gz`、`.deb` |
-| macOS x86_64 / arm64 | APP 归档 + DMG | `NBTExplorer-<版本>-macos-<架构>-app.tar.gz`、`.dmg` |
+| Windows x64 | Inno Setup | `NBTPluere-<版本>-win64-setup.exe` |
+| Linux x86_64 / aarch64 | 便携归档 + DEB | `NBTPluere-<版本>-linux-<架构>.tar.gz`、`.deb` |
+| macOS x86_64 / arm64 | APP 归档 + DMG | `NBTPluere-<版本>-macos-<架构>-app.tar.gz`、`.dmg` |
 
 每个产物都会生成同名的 `.sha256` 文件，`dist/SHA256SUMS` 汇总本次生成的所有产物。
 
@@ -94,12 +94,12 @@ cargo xtask dist --target aarch64-apple-darwin --formats app,dmg
 
 Windows 产物使用 Inno Setup，包含：
 
-* `nbtexplorer.exe` 与 `nbtutil.exe`
+* `nbtpluere.exe` 与 `nbtutil.exe`
 * 应用图标、开始菜单/桌面快捷方式
-* `README.md`、`LICENSE.txt` 与 `docs/`
+* `README.md`、`LICENSE.txt`、`LICENSE-MIT.txt` 与 `docs/`
 * 简体中文和英文安装界面
 
-所有版本使用稳定 `AppId`，重复安装会覆盖升级，并保留 `%APPDATA%\NBTExplorer` 用户设置。安装、升级、卸载和静默部署细节见 [windows-installer.md](windows-installer.md)。
+所有版本使用稳定 `AppId`，重复安装会覆盖升级，并保留 `%APPDATA%\NBTPluere` 用户设置。安装、升级、卸载和静默部署细节见 [windows-installer.md](windows-installer.md)。
 
 当前流程不包含 Authenticode 签名。正式发布前应使用组织证书调用 `signtool.exe` 签名。
 
@@ -108,16 +108,16 @@ Windows 产物使用 Inno Setup，包含：
 ### DEB
 
 ```sh
-sudo apt install ./NBTExplorer-<版本>-linux-x86_64.deb
+sudo apt install ./NBTPluere-<版本>-linux-x86_64.deb
 ```
 
-DEB 安装 GUI、CLI、桌面入口和图标到 `/usr/bin`、`/usr/share/applications` 等标准位置。升级由系统包管理器处理，卸载不会删除 `$XDG_CONFIG_HOME/nbtexplorer` 或 `$HOME/.config/nbtexplorer` 中的用户设置。
+DEB 安装 GUI、CLI、桌面入口和图标到 `/usr/bin`、`/usr/share/applications` 等标准位置。升级由系统包管理器处理，卸载不会删除 `$XDG_CONFIG_HOME/nbtpluere` 或 `$HOME/.config/nbtpluere` 中的用户设置。
 
 ### 便携归档
 
 ```sh
-tar -xzf NBTExplorer-<版本>-linux-x86_64.tar.gz
-cd NBTExplorer-<版本>-linux-x86_64-portable
+tar -xzf NBTPluere-<版本>-linux-x86_64.tar.gz
+cd NBTPluere-<版本>-linux-x86_64-portable
 ./install.sh /usr/local
 ```
 
@@ -126,13 +126,13 @@ cd NBTExplorer-<版本>-linux-x86_64-portable
 ## macOS
 
 ```sh
-open NBTExplorer-<版本>-macos-arm64.dmg
+open NBTPluere-<版本>-macos-arm64.dmg
 ```
 
-将 `NBTExplorer.app` 拖入 `Applications`。APP 归档适合需要自行放置或校验产物的场景：
+将 `NBTPluere.app` 拖入 `Applications`。APP 归档适合需要自行放置或校验产物的场景：
 
 ```sh
-tar -xzf NBTExplorer-<版本>-macos-arm64-app.tar.gz
+tar -xzf NBTPluere-<版本>-macos-arm64-app.tar.gz
 ```
 
 打包流程会生成 ICNS、写入 `Info.plist` 并做 ad-hoc 签名。当前流程不包含 Developer ID 签名或 Apple 公证；对外分发前应替换为正式签名和公证流程。
@@ -157,7 +157,7 @@ sha256sum -c SHA256SUMS
 Windows PowerShell：
 
 ```powershell
-Get-FileHash .\NBTExplorer-<版本>-win64-setup.exe -Algorithm SHA256
+Get-FileHash .\NBTPluere-<版本>-win64-setup.exe -Algorithm SHA256
 ```
 
 ## 当前限制

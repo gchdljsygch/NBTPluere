@@ -1,4 +1,4 @@
-//! NBTExplorer GUI (Rust + egui port of the WinForms application).
+//! NBTPluere GUI (Rust + egui port of the WinForms application).
 //!
 //! Layout and flows follow the original: menu bar, icon toolbar and the NBT
 //! tree.  Editing dialogs, validation messages and clipboard handling reuse the
@@ -20,7 +20,7 @@ use app::App;
 use eframe::egui;
 use std::sync::Arc;
 
-const APP_TITLE: &str = "NBTExplorer";
+const APP_TITLE: &str = "NBTPluere";
 /// Client size of the WinForms original at 100% scale, in egui points.
 const WINDOW_SIZE: [f32; 2] = [619.0, 423.0];
 const MIN_WINDOW_SIZE: [f32; 2] = [320.0, 200.0];

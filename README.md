@@ -1,13 +1,13 @@
-# NBTExplorer
+# NBTPluere
 
-NBTExplorer 是一个开源的 NBT 编辑器，用于查看和编辑 Minecraft 游戏数据（存档、区块、schematic 等）。
+NBTPluere 是一个开源的 NBT 编辑器，用于查看和编辑 Minecraft 游戏数据（存档、区块、schematic 等）。
 
-本仓库以 **Rust 实现为主项目**：仓库根目录就是 Cargo 工作区，`cargo build` / `cargo test` 直接可用。
+本项目是 **NBTExplorer 的 Rust 重写**，使用独立名称 `NBTPluere` 与原项目区分。仓库根目录就是 Cargo 工作区，`cargo build` / `cargo test` 直接可用。
 最初的 C#/.NET 实现原样保留在 [`reference/csharp/`](reference/csharp/README.md)，仅用于对照行为与字符串，不参与构建。
 
 * 单一可执行文件、跨平台（Windows / Linux / macOS）
 * 读写行为与原版逐字节一致（详见 [docs/rust-port.md](docs/rust-port.md)）
-* 提供 GUI（`nbtexplorer`，eframe/egui）与命令行（`nbtutil`）
+* 提供 GUI（`nbtpluere`，eframe/egui）与命令行（`nbtutil`）
 
 ## 支持的格式
 
@@ -32,7 +32,7 @@ NBTExplorer 是一个开源的 NBT 编辑器，用于查看和编辑 Minecraft �
 │   ├── nbt-format/          # NBT 标签模型、读写、压缩、region、JSON（对应 Substrate）
 │   ├── nbt-model/           # 节点树、容器、能力位、搜索规则、文件类型注册表（对应 NBTModel）
 │   ├── nbt-util/            # 命令行工具 nbtutil（对应 NBTUtil）
-│   ├── nbt-explorer/        # GUI nbtexplorer（eframe/egui，对应 NBTExplorer WinForms/Mac）
+│   ├── nbt-pluere/          # GUI nbtpluere（eframe/egui，对应 NBTExplorer WinForms/Mac）
 │   └── xtask/               # 跨平台 Release 构建与安装器打包工具
 ├── docs/
 │   ├── rust-port.md         # 架构、行为一致性要点、有意差异、测试说明
@@ -46,7 +46,8 @@ NBTExplorer 是一个开源的 NBT 编辑器，用于查看和编辑 Minecraft �
 │   ├── README.md            # 参考实现说明与本仓库布局差异
 │   └── csharp/              # 原 C# 解决方案（NBTExplorer / NBTModel / NBTUtil / WiX 安装器）
 ├── target/                  # 构建产物（已忽略）
-├── LICENSE.txt
+├── LICENSE.txt             # GNU GPL v3.0（Rust 主项目）
+├── LICENSE-MIT.txt         # 原 NBTExplorer / 旧代码的 MIT 协议
 └── README.md
 ```
 
@@ -58,7 +59,7 @@ NBTExplorer 是一个开源的 NBT 编辑器，用于查看和编辑 Minecraft �
 cargo build --release
 
 # GUI
-.\target\release\nbtexplorer.exe [文件或目录 ...]
+.\target\release\nbtpluere.exe [文件或目录 ...]
 
 # 命令行
 .\target\release\nbtutil.exe --path "E:\world\level.dat" --print
@@ -108,13 +109,13 @@ cargo xtask dist --skip-build
 
 默认产物矩阵：
 
-* Windows x64：Inno Setup `NBTExplorer-<版本>-win64-setup.exe`
+* Windows x64：Inno Setup `NBTPluere-<版本>-win64-setup.exe`
 * Linux x86_64 / aarch64：便携 `.tar.gz` 与 `.deb`
 * macOS x86_64 / arm64：`.app.tar.gz` 与 `.dmg`
 
 产物输出到 `dist/`，并为每个文件生成 `.sha256` 校验文件及汇总文件 `SHA256SUMS`。Windows 旧入口 `.\installer\build-windows.ps1` 保持兼容；Linux/macOS 也可使用 `sh installer/build.sh`。
 
-Windows 安装器支持简体中文与英文界面，覆盖升级时保留 `%APPDATA%\NBTExplorer` 用户设置。完整命令、平台依赖、安装步骤和 CI 发布说明见 [docs/cross-platform-installers.md](docs/cross-platform-installers.md)，Windows 细节见 [docs/windows-installer.md](docs/windows-installer.md)。
+Windows 安装器支持简体中文与英文界面，覆盖升级时保留 `%APPDATA%\NBTPluere` 用户设置。完整命令、平台依赖、安装步骤和 CI 发布说明见 [docs/cross-platform-installers.md](docs/cross-platform-installers.md)，Windows 细节见 [docs/windows-installer.md](docs/windows-installer.md)。
 
 ## 测试
 
@@ -123,7 +124,7 @@ cargo test                 # 全部单元/集成测试
 cargo test -p nbt-format   # NBT 读写、.NET 顺序、压缩、region、JSON、数字格式
 cargo test -p nbt-model    # 节点模型、编辑/保存、region chunk、搜索、替换
 cargo test -p nbt-util     # CLI 端到端（旧命令、SNBT、标签路径、机器 JSON、备份与输出策略）
-cargo test -p nbt-explorer # 十六进制/文本转换
+cargo test -p nbt-pluere # 十六进制/文本转换
 cargo test -p xtask         # 跨平台打包工具与产物元数据测试
 ```
 
@@ -148,4 +149,6 @@ cargo test -p xtask         # 跨平台打包工具与产物元数据测试
 
 ## 许可证
 
-MIT，见 [LICENSE.txt](LICENSE.txt)。上游项目：[jaquadro/NBTExplorer](https://github.com/jaquadro/NBTExplorer)，原始 C# 实现版权归 jaquadro 及贡献者所有。
+* 本项目独创的 Rust 实现、文档及构建/安装脚本采用 **GNU General Public License v3.0 only（GPL-3.0-only）**，见 [LICENSE.txt](LICENSE.txt)。
+* 原 NBTExplorer C# 实现及沿用旧项目的代码保留原 **MIT** 协议，见 [LICENSE-MIT.txt](LICENSE-MIT.txt)。上游项目：[jaquadro/NBTExplorer](https://github.com/jaquadro/NBTExplorer)，原始版权归 Justin Aquadro 及贡献者所有。
+* 第三方依赖、字体和图标等资源仍受各自许可证约束。

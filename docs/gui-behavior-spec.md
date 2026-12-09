@@ -655,13 +655,13 @@ _menuItemFindNext = (_searchState != null)
 ## 8. 剪贴板
 - 原版 Windows：自定义剪贴板格式名 `NBTExplorer.Windows.NbtClipboardDataWin`，内容为 `[Serializable]` 对象（Name + `NbtClipboardData.SerializeNode` 产生的 NBT 字节，类型为 `{ "root": tag }` 的 NbtTree 字节）；`ContainsData` 只检查该格式。
 - 粘贴时 `CopyFromClipboard` 反序列化；非本格式/损坏数据 → null，Paste 变成 no-op。
-- Rust 版使用可移植文本 `NBTExplorer1:<base64(name)>:<base64(NBT bytes)>`；详见 [`docs/rust-port.md`](rust-port.md) 的“有意差异”。
+- Rust 版使用可移植文本 `NBTPluere1:<base64(name)>:<base64(NBT bytes)>`；详见 [`docs/rust-port.md`](rust-port.md) 的“有意差异”。
 
 ## 9. 设置
 - `Settings.settings` 仅两项：`RecentFiles`、`RecentDirectories`（`StringCollection`，用户作用域）。
 - 保存时机：窗口关闭（在关闭确认之前）、File→Exit；每次打开路径后立即写入（`UpdateOpenMenu` 前后）。
 - 最近列表：去重、最多 5 条、最新在前；菜单文本 `&<n> <path>`；点击直接 `OpenPaths`，不做未保存确认。
-- 原版位置为 .NET user.config；Rust 版为 `%APPDATA%\NBTExplorer\settings.ini`。
+- 原版位置为 .NET user.config；NBTPluere 为 `%APPDATA%\NBTPluere\settings.ini`。
 
 ## 10. 其它消息框原文
 - `One or more selected files failed to open.`（打开文件失败）

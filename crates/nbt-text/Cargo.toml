@@ -1,6 +1,6 @@
 [package]
 name = "nbt-text"
-description = "Message keys and language catalogs for NBTExplorer"
+description = "Message keys and language catalogs for NBTPluere"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -5,7 +5,7 @@ members = [
     "crates/nbt-format",
     "crates/nbt-model",
     "crates/nbt-util",
-    "crates/nbt-explorer",
+    "crates/nbt-pluere",
     "crates/xtask",
 ]
 default-members = [
@@ -13,15 +13,14 @@ default-members = [
     "crates/nbt-format",
     "crates/nbt-model",
     "crates/nbt-util",
-    "crates/nbt-explorer",
+    "crates/nbt-pluere",
 ]
 
 [workspace.package]
-version = "1.0.6"
+version = "1.0.7"
 edition = "2021"
 rust-version = "1.80"
-license = "MIT"
-repository = "https://github.com/jaquadro/NBTExplorer"
+license = "GPL-3.0-only"
 
 [workspace.dependencies]
 nbt-text = { path = "crates/nbt-text" }

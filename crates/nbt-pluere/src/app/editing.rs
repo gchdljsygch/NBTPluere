@@ -261,7 +261,7 @@ impl App {
                     let mut open_url = false;
                     let outcome = dialogs::show_about(ctx, &mut open_url);
                     if open_url {
-                        let _ = open_new_browser(dialogs::ABOUT_URL);
+                        let _ = open_new_browser(dialogs::UPSTREAM_URL);
                     }
                     if !matches!(outcome, Outcome::None) {
                         keep_open = false;

@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 /// Loads the application icon used by the native window and taskbar.
 pub fn app_icon() -> egui::IconData {
-    let image = image::load_from_memory(include_bytes!("../assets/NBTExplorer.png"))
-        .expect("bundled NBTExplorer application icon must be valid")
+    let image = image::load_from_memory(include_bytes!("../assets/NBTPluere.png"))
+        .expect("bundled NBTPluere application icon must be valid")
         .to_rgba8();
     let (width, height) = image.dimensions();
     egui::IconData {

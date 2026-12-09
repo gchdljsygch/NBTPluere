@@ -293,8 +293,8 @@ impl FindState {
 // About
 // ----------------------------------------------------------------------
 
-pub const APP_VERSION: &str = "2.8.0";
-pub const ABOUT_URL: &str = "https://github.com/jaquadro/NBTExplorer";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const UPSTREAM_URL: &str = "https://github.com/jaquadro/NBTExplorer";
 
 pub fn about_text() -> String {
     renderer().format(TextKey::AboutBody, &[&APP_VERSION])
@@ -304,13 +304,13 @@ pub fn show_about(ctx: &egui::Context, open_url: &mut bool) -> Outcome {
     let mut outcome = Outcome::None;
     egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
         ui.set_width(380.0);
-        ui.heading(tr(TextKey::AboutNBTExplorer));
+        ui.heading(tr(TextKey::AboutNBTPluere));
         ui.add_space(6.0);
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new(about_text()).size(13.0));
                 ui.add_space(4.0);
-                if ui.link(tr(TextKey::ProjectPage)).clicked() {
+                if ui.link(tr(TextKey::UpstreamProjectPage)).clicked() {
                     *open_url = true;
                 }
             });

@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=NBTExplorer
+Name=NBTPluere
 GenericName=NBT Editor
 Comment=View and edit Minecraft NBT data
-Exec=nbtexplorer %F
-Icon=nbtexplorer
+Exec=nbtpluere %F
+Icon=nbtpluere
 Terminal=false
 Categories=Development;Utility;
 Keywords=Minecraft;NBT;Editor;
-StartupWMClass=NBTExplorer
+StartupWMClass=NBTPluere

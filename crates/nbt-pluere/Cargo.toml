@@ -1,6 +1,6 @@
 [package]
-name = "nbt-explorer"
-description = "NBTExplorer GUI (Rust port)"
+name = "nbt-pluere"
+description = "NBTPluere GUI (Rust port)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 build = "build.rs"
 
 [[bin]]
-name = "nbtexplorer"
+name = "nbtpluere"
 path = "src/main.rs"
 
 [dependencies]

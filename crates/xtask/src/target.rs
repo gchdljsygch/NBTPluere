@@ -137,8 +137,8 @@ mod tests {
         assert_eq!(
             Target::parse("aarch64-apple-darwin")
                 .unwrap()
-                .binary_name("nbtexplorer"),
-            "nbtexplorer"
+                .binary_name("nbtpluere"),
+            "nbtpluere"
         );
     }
 }

@@ -5,9 +5,9 @@
 //! `Settings.Default`.  The Rust port keeps the same values in a small text
 //! file under the application data directory:
 //!
-//! * Windows: `%APPDATA%\NBTExplorer\settings.ini`
-//! * other platforms: `$XDG_CONFIG_HOME/nbtexplorer/settings.ini` (or
-//!   `$HOME/.config/nbtexplorer/settings.ini`)
+//! * Windows: `%APPDATA%\NBTPluere\settings.ini`
+//! * other platforms: `$XDG_CONFIG_HOME/nbtpluere/settings.ini` (or
+//!   `$HOME/.config/nbtpluere/settings.ini`)
 //!
 //! Besides the two lists, the port persists the interface scale so a window
 //! that was enlarged (or shrunk) opens the same way next time.
@@ -72,14 +72,14 @@ fn settings_path() -> Option<PathBuf> {
     if cfg!(windows) {
         let app_data = std::env::var_os("APPDATA")?;
         let mut path = PathBuf::from(app_data);
-        path.push("NBTExplorer");
+        path.push("NBTPluere");
         path.push("settings.ini");
         Some(path)
     } else {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-        Some(base.join("nbtexplorer").join("settings.ini"))
+        Some(base.join("nbtpluere").join("settings.ini"))
     }
 }
 

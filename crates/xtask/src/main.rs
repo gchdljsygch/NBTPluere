@@ -11,7 +11,7 @@ use std::process::{Command, ExitCode};
 
 use target::Target;
 
-const HELP: &str = "NBTExplorer cross-platform packaging\n\n\
+const HELP: &str = "NBTPluere cross-platform packaging\n\n\
 USAGE:\n    cargo xtask dist [OPTIONS]\n    cargo xtask doctor\n\n\
 OPTIONS:\n    --skip-build             Package existing release binaries\n    --target <TRIPLE>        Target triple (defaults to the Rust host)\n    --formats <LIST>         Comma-separated formats: inno,tar,deb,app,dmg\n    --output-dir <DIR>       Artifact directory (defaults to dist)\n    --inno-setup-path <PATH> Explicit Inno Setup compiler path\n    -h, --help               Print this help\n";
 
@@ -177,7 +177,7 @@ fn build(root: &Path, target: &Target, host: &Target) -> Result<()> {
         .arg("build")
         .arg("--release")
         .arg("-p")
-        .arg("nbt-explorer")
+        .arg("nbt-pluere")
         .arg("-p")
         .arg("nbt-util");
     if target != host {

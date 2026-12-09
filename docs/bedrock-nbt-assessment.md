@@ -21,7 +21,7 @@ CLI 默认使用 `--byte-order auto`，可识别的未压缩或压缩小端载�
 - `RegionFile` 面向 Java/Cubic Chunks 的 `.mcr`/`.mca` 扇区布局；
 - 模型层 `SharedTree` 也假设根是 compound。
 
-这些假设适合 Java 版和现有 NBTExplorer 用户，但不能直接套用到 Bedrock。当前探测是安全兜底而非完整格式识别：空名称、全零数值等样本在大小端下可能完全同构，因此仍不能保证自动识别所有小端文件。
+这些假设适合 Java 版和现有 NBTPluere 用户，但不能直接套用到 Bedrock。当前探测是安全兜底而非完整格式识别：空名称、全零数值等样本在大小端下可能完全同构，因此仍不能保证自动识别所有小端文件。
 
 ## Bedrock 存储格式差异
 

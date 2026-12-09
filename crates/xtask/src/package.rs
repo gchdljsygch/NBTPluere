@@ -8,10 +8,10 @@ use std::process::Command;
 use crate::archive::{create_tar_gz, write_checksum, write_text};
 use crate::target::{Os, Target};
 
-pub const APP_NAME: &str = "NBTExplorer";
-pub const APP_ID: &str = "io.github.jaquadro.NBTExplorer";
-pub const BINARIES: [&str; 2] = ["nbtexplorer", "nbtutil"];
-const LINUX_DESKTOP: &str = include_str!("../../../installer/linux/nbtexplorer.desktop");
+pub const APP_NAME: &str = "NBTPluere";
+pub const APP_ID: &str = "org.nbtpluere.NBTPluere";
+pub const BINARIES: [&str; 2] = ["nbtpluere", "nbtutil"];
+const LINUX_DESKTOP: &str = include_str!("../../../installer/linux/nbtpluere.desktop");
 const LINUX_INSTALLER: &str = include_str!("../../../installer/linux/install.sh");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +160,10 @@ fn copy_docs(context: &PackageContext, destination: &Path) -> Result<()> {
         &context.root.join("LICENSE.txt"),
         &destination.join("LICENSE.txt"),
     )?;
+    copy_file(
+        &context.root.join("LICENSE-MIT.txt"),
+        &destination.join("LICENSE-MIT.txt"),
+    )?;
     copy_tree(&context.root.join("docs"), &destination.join("docs"))
 }
 
@@ -191,16 +195,14 @@ fn package_linux_tar(context: &PackageContext) -> Result<PathBuf> {
     reset_dir(&stage)?;
 
     copy_binaries(context, &stage.join("bin"))?;
-    copy_docs(context, &stage.join("share/doc/nbtexplorer"))?;
+    copy_docs(context, &stage.join("share/doc/nbtpluere"))?;
     write_text(
-        &stage.join("share/applications/nbtexplorer.desktop"),
+        &stage.join("share/applications/nbtpluere.desktop"),
         LINUX_DESKTOP,
     )?;
     copy_file(
-        &context
-            .root
-            .join("crates/nbt-explorer/assets/NBTExplorer.png"),
-        &stage.join("share/icons/hicolor/256x256/apps/nbtexplorer.png"),
+        &context.root.join("crates/nbt-pluere/assets/NBTPluere.png"),
+        &stage.join("share/icons/hicolor/256x256/apps/nbtpluere.png"),
     )?;
     let installer = stage.join("install.sh");
     write_text(&installer, LINUX_INSTALLER)?;
@@ -217,16 +219,14 @@ fn package_linux_deb(context: &PackageContext) -> Result<PathBuf> {
     reset_dir(&staging)?;
 
     copy_binaries(context, &staging.join("usr/bin"))?;
-    copy_docs(context, &staging.join("usr/share/doc/nbtexplorer"))?;
+    copy_docs(context, &staging.join("usr/share/doc/nbtpluere"))?;
     write_text(
-        &staging.join("usr/share/applications/nbtexplorer.desktop"),
+        &staging.join("usr/share/applications/nbtpluere.desktop"),
         LINUX_DESKTOP,
     )?;
     copy_file(
-        &context
-            .root
-            .join("crates/nbt-explorer/assets/NBTExplorer.png"),
-        &staging.join("usr/share/icons/hicolor/256x256/apps/nbtexplorer.png"),
+        &context.root.join("crates/nbt-pluere/assets/NBTPluere.png"),
+        &staging.join("usr/share/icons/hicolor/256x256/apps/nbtpluere.png"),
     )?;
     write_text(&staging.join("DEBIAN/control"), &deb_control(context)?)?;
 
@@ -249,16 +249,15 @@ fn package_linux_deb(context: &PackageContext) -> Result<PathBuf> {
 
 fn deb_control(context: &PackageContext) -> Result<String> {
     Ok(format!(
-        "Package: nbtexplorer\n\
+        "Package: nbtpluere\n\
          Version: {version}\n\
          Section: utils\n\
          Priority: optional\n\
          Architecture: {arch}\n\
          Depends: libc6, libgcc-s1\n\
-         Maintainer: NBTExplorer contributors\n\
-         Homepage: https://github.com/jaquadro/NBTExplorer\n\
+         Maintainer: NBTPluere contributors\n\
          Description: View and edit Minecraft NBT data\n\
-         NBTExplorer provides a graphical editor and a command-line tool for\n\
+         NBTPluere provides a graphical editor and a command-line tool for\n\
          Minecraft NBT files, region files, and schematics.\n",
         version = context.version,
         arch = context.target.deb_arch()?,
@@ -281,7 +280,7 @@ fn package_macos_dmg(context: &PackageContext) -> Result<PathBuf> {
     let app = create_app_bundle(context, "dmg-app")?;
     let staging = staging_dir(context, "dmg")?;
     reset_dir(&staging)?;
-    let bundled_app = staging.join("NBTExplorer.app");
+    let bundled_app = staging.join("NBTPluere.app");
     copy_tree(&app, &bundled_app)?;
     #[cfg(unix)]
     std::os::unix::fs::symlink("/Applications", staging.join("Applications"))?;
@@ -314,7 +313,7 @@ fn package_macos_dmg(context: &PackageContext) -> Result<PathBuf> {
 fn create_app_bundle(context: &PackageContext, kind: &str) -> Result<PathBuf> {
     let staging = staging_dir(context, kind)?;
     reset_dir(&staging)?;
-    let app = staging.join("NBTExplorer.app");
+    let app = staging.join("NBTPluere.app");
     let contents = app.join("Contents");
     fs::create_dir_all(contents.join("MacOS"))?;
     fs::create_dir_all(contents.join("Resources"))?;
@@ -331,7 +330,7 @@ fn create_app_bundle(context: &PackageContext, kind: &str) -> Result<PathBuf> {
         )?;
     }
     copy_docs(context, &contents.join("Resources"))?;
-    create_icns(context, &contents.join("Resources/NBTExplorer.icns"))?;
+    create_icns(context, &contents.join("Resources/NBTPluere.icns"))?;
     write_text(
         &contents.join("Info.plist"),
         &macos_info_plist(&context.version),
@@ -350,14 +349,12 @@ fn create_app_bundle(context: &PackageContext, kind: &str) -> Result<PathBuf> {
 }
 
 fn create_icns(context: &PackageContext, output: &Path) -> Result<()> {
-    let iconset = output.with_file_name("NBTExplorer.iconset");
+    let iconset = output.with_file_name("NBTPluere.iconset");
     if iconset.exists() {
         fs::remove_dir_all(&iconset)?;
     }
     fs::create_dir_all(&iconset)?;
-    let source = context
-        .root
-        .join("crates/nbt-explorer/assets/NBTExplorer.png");
+    let source = context.root.join("crates/nbt-pluere/assets/NBTPluere.png");
     for size in [16, 32, 128, 256, 512] {
         for (actual, label) in [
             (size, format!("{size}x{size}")),
@@ -395,8 +392,8 @@ fn macos_info_plist(version: &str) -> String {
          <plist version=\"1.0\">\n\
          <dict>\n\
              <key>CFBundleDevelopmentRegion</key><string>en</string>\n\
-             <key>CFBundleExecutable</key><string>nbtexplorer</string>\n\
-             <key>CFBundleIconFile</key><string>NBTExplorer.icns</string>\n\
+             <key>CFBundleExecutable</key><string>nbtpluere</string>\n\
+             <key>CFBundleIconFile</key><string>NBTPluere.icns</string>\n\
              <key>CFBundleIdentifier</key><string>{APP_ID}</string>\n\
              <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>\n\
              <key>CFBundleName</key><string>{APP_NAME}</string>\n\
@@ -429,7 +426,7 @@ fn package_inno(context: &PackageContext) -> Result<PathBuf> {
             .arg(format!("/DMyAppVersion={}", context.version))
             .arg(format!("/DMyAppBinaryDir={}", binary_dir.display()))
             .arg(format!("/DMyAppOutputDir={}", dist_dir.display()))
-            .arg(context.root.join("installer/NBTExplorer.iss")),
+            .arg(context.root.join("installer/NBTPluere.iss")),
         "Inno Setup compiler",
     )?;
     if !output.is_file() {
@@ -517,10 +514,15 @@ mod tests {
 
     #[test]
     fn linux_metadata_is_complete() {
-        assert!(LINUX_DESKTOP.contains("Exec=nbtexplorer %F"));
-        assert!(LINUX_DESKTOP.contains("Icon=nbtexplorer"));
+        assert_eq!(APP_NAME, "NBTPluere");
+        assert_eq!(APP_ID, "org.nbtpluere.NBTPluere");
+        assert!(LINUX_DESKTOP.contains("Name=NBTPluere"));
+        assert!(LINUX_DESKTOP.contains("Exec=nbtpluere %F"));
+        assert!(LINUX_DESKTOP.contains("Icon=nbtpluere"));
         assert!(LINUX_INSTALLER.contains("install -m 755"));
         let control = deb_control(&context("aarch64-unknown-linux-gnu")).unwrap();
+        assert!(control.contains("Package: nbtpluere"));
+        assert!(control.contains("Maintainer: NBTPluere contributors"));
         assert!(control.contains("Architecture: arm64"));
         assert!(control.contains("Version: 1.2.3"));
     }
@@ -530,6 +532,8 @@ mod tests {
         let plist = macos_info_plist("1.2.3");
         assert!(plist.contains(&format!("<string>{APP_ID}</string>")));
         assert!(plist.contains("<string>1.2.3</string>"));
-        assert!(plist.contains("<string>nbtexplorer</string>"));
+        assert!(plist.contains("<string>nbtpluere</string>"));
+        assert!(plist.contains("<string>NBTPluere</string>"));
+        assert!(plist.contains("<string>NBTPluere.icns</string>"));
     }
 }

@@ -19,6 +19,18 @@ fn slots(mut template: &str) -> BTreeSet<usize> {
     result
 }
 #[test]
+fn branding_uses_the_fork_name() {
+    for &lang in Lang::ALL {
+        let catalog = I18n::new(lang);
+        assert_eq!(catalog.text(Key::AppName), "NBTPluere");
+        assert!(catalog.text(Key::AboutBody).starts_with("NBTPluere {0}"));
+        assert!(catalog
+            .text(Key::UpstreamProjectPage)
+            .contains("NBTExplorer"));
+    }
+}
+
+#[test]
 fn all_catalogs_have_complete_templates() {
     for &lang in Lang::ALL {
         let catalog = I18n::new(lang);
