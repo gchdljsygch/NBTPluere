@@ -424,8 +424,14 @@ fn package_inno(context: &PackageContext) -> Result<PathBuf> {
     run(
         Command::new(&compiler)
             .arg(format!("/DMyAppVersion={}", context.version))
-            .arg(format!("/DMyAppBinaryDir={}", binary_dir.display()))
-            .arg(format!("/DMyAppOutputDir={}", dist_dir.display()))
+            .arg(format!(
+                "/DMyAppBinaryDir={}",
+                inno_path(&binary_dir).display()
+            ))
+            .arg(format!(
+                "/DMyAppOutputDir={}",
+                inno_path(&dist_dir).display()
+            ))
             .arg(context.root.join("installer/NBTPluere.iss")),
         "Inno Setup compiler",
     )?;
@@ -436,6 +442,17 @@ fn package_inno(context: &PackageContext) -> Result<PathBuf> {
         );
     }
     Ok(output)
+}
+
+fn inno_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 pub(crate) fn find_inno_setup(explicit: Option<&Path>) -> Result<PathBuf> {
@@ -525,6 +542,22 @@ mod tests {
         assert!(control.contains("Maintainer: NBTPluere contributors"));
         assert!(control.contains("Architecture: arm64"));
         assert!(control.contains("Version: 1.2.3"));
+    }
+
+    #[test]
+    fn inno_paths_strip_windows_verbatim_prefixes() {
+        assert_eq!(
+            inno_path(Path::new(r"\\?\E:\build\NBTPluere")),
+            PathBuf::from(r"E:\build\NBTPluere")
+        );
+        assert_eq!(
+            inno_path(Path::new(r"\\?\UNC\server\share")),
+            PathBuf::from(r"\\server\share")
+        );
+        assert_eq!(
+            inno_path(Path::new("/tmp/release")),
+            PathBuf::from("/tmp/release")
+        );
     }
 
     #[test]
