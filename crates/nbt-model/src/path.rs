@@ -63,6 +63,10 @@ impl NbtPathEnumerator {
                 path.push(part);
             }
             if path.is_file() {
+                if let Err(error) = store.lock_document(&path) {
+                    errors.push(error);
+                    return (results, errors);
+                }
                 match registry::open_document_result_with_order_mode(
                     &path.to_string_lossy(),
                     store.open_byte_order_mode(),

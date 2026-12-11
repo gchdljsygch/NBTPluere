@@ -10,3 +10,4 @@ license.workspace = true
 nbt-text.workspace = true
 nbt-format.workspace = true
 parking_lot = "0.12"
+fs2.workspace = true

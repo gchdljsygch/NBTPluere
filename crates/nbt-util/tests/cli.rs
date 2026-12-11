@@ -277,6 +277,9 @@ fn help_lists_options() {
     assert!(text.contains("-machine-json"));
     assert!(text.contains("-backup=MODE"));
     assert!(text.contains("-byte-order=VALUE"));
+    assert!(text.contains("-compression=VALUE"));
+    assert!(text.contains("-root-name=VALUE"));
+    assert!(text.contains("-overwrite"));
     assert!(text.contains("-delete-file"));
 }
 
@@ -719,7 +722,7 @@ fn output_truncation_and_friendly_errors_are_opt_in() {
             "8",
         ],
     );
-    assert!(stdout(&output).contains("Name:..."), "{output:?}");
+    assert!(stdout(&output).contains("Nam..."), "{output:?}");
     assert!(!stdout(&output).contains("Steve"), "{output:?}");
 
     let output = run(
@@ -950,7 +953,7 @@ fn long_array_elements_support_direct_edit_and_negative_indices() {
     assert!(output.status.success(), "{output:?}");
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["results"][0]["type"], "long");
-    assert_eq!(value["results"][0]["value"], 42);
+    assert_eq!(value["results"][0]["value"], "42");
     assert_eq!(value["results"][0]["validated"], true);
 
     let output = run(
@@ -967,7 +970,7 @@ fn long_array_elements_support_direct_edit_and_negative_indices() {
     );
     assert!(output.status.success(), "{output:?}");
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["results"][0]["value"], 99);
+    assert_eq!(value["results"][0]["value"], "99");
 
     let output = run(
         dir.path(),
@@ -1065,6 +1068,263 @@ fn create_command_creates_a_missing_nbt_file() {
         tree.root.unwrap().get("LevelName"),
         Some(&Tag::String("New World".into()))
     );
+}
+
+#[test]
+fn set_and_merge_create_missing_intermediate_compounds() {
+    let dir = TempDir::new("missing-intermediate");
+    write_fixture(&dir, "test.dat", CompressionType::GZip);
+
+    for (tag_path, command, value, expected_path) in [
+        ("$.New.Nested.Value", "--set", "42", "$.New.Nested.Value"),
+        (
+            "$.Merged.Deep",
+            "--merge",
+            "{Flag:1b}",
+            "$.Merged.Deep.Flag",
+        ),
+    ] {
+        let output = run(
+            dir.path(),
+            &["--path", "test.dat", "--tag-path", tag_path, command, value],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let output = run(
+            dir.path(),
+            &[
+                "--path",
+                "test.dat",
+                "--tag-path",
+                expected_path,
+                "--print",
+                "--machine-json",
+            ],
+        );
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+#[test]
+fn machine_json_preserves_large_long_values_as_strings() {
+    let dir = TempDir::new("machine-long");
+    let mut root = TagCompound::new();
+    root.add("Big", Tag::Long(9_007_199_254_740_993));
+    root.add("Longs", Tag::LongArray(vec![i64::MAX]));
+    let path = dir.path().join("big.nbt");
+    save_tree_file(&path, CompressionType::None, &NbtTree::with_root("", root)).unwrap();
+    let output = run(
+        dir.path(),
+        &["--path", "big.nbt", "--print", "--machine-json"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["results"][0]["value"]["Big"], "9007199254740993");
+    assert_eq!(
+        value["results"][0]["value"]["Longs"],
+        serde_json::json!(["9223372036854775807"])
+    );
+}
+
+#[test]
+fn max_output_limits_printtree_and_machine_values() {
+    let dir = TempDir::new("max-output");
+    let mut root = TagCompound::new();
+    for index in 0..100 {
+        root.add(format!("Key{index}"), Tag::String("x".repeat(100)));
+    }
+    let path = dir.path().join("large.nbt");
+    save_tree_file(&path, CompressionType::None, &NbtTree::with_root("", root)).unwrap();
+
+    let output = run(
+        dir.path(),
+        &["--path", "large.nbt", "--printtree", "--max-output", "256"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        stdout(&output).chars().count() <= 256,
+        "{}",
+        stdout(&output)
+    );
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "large.nbt",
+            "--print",
+            "--machine-json",
+            "--max-output",
+            "1024",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.len() <= 1024, "{}", output.stdout.len());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["output_truncated"], true);
+}
+
+#[test]
+fn concurrent_edits_to_the_same_file_keep_every_update() {
+    use std::process::{Command as ProcessCommand, Stdio};
+
+    let dir = TempDir::new("concurrent-edits");
+    write_fixture(&dir, "test.dat", CompressionType::None);
+    let mut children = Vec::new();
+    for index in 0..8 {
+        children.push(
+            ProcessCommand::new(env!("CARGO_BIN_EXE_nbtutil"))
+                .current_dir(dir.path())
+                .args([
+                    "--path",
+                    "test.dat",
+                    "--tag-path",
+                    "$.Concurrent",
+                    "--merge",
+                    &format!("{{Key{index}:{index}}}"),
+                    "--backup",
+                    "never",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+    }
+    for child in children {
+        assert!(child.wait_with_output().unwrap().status.success());
+    }
+    let tree =
+        nbt_format::load_tree_file(dir.path().join("test.dat"), CompressionType::None).unwrap();
+    let root = tree.root.unwrap();
+    let Tag::Compound(concurrent) = root.get("Concurrent").unwrap() else {
+        panic!("Concurrent is not a compound");
+    };
+    for index in 0..8 {
+        assert_eq!(
+            concurrent.get(&format!("Key{index}")),
+            Some(&Tag::Int(index))
+        );
+    }
+}
+
+#[test]
+fn create_supports_compression_root_name_and_explicit_overwrite() {
+    let dir = TempDir::new("create-options");
+    for (name, compression) in [
+        ("raw.nbt", CompressionType::None),
+        ("zlib.nbt", CompressionType::Zlib),
+        ("deflate.nbt", CompressionType::Deflate),
+    ] {
+        let output = run(
+            dir.path(),
+            &[
+                "--path",
+                name,
+                "--create",
+                "{Value:42}",
+                "--compression",
+                match compression {
+                    CompressionType::None => "none",
+                    CompressionType::Zlib => "zlib",
+                    CompressionType::Deflate => "deflate",
+                    _ => unreachable!(),
+                },
+                "--root-name",
+                "custom",
+            ],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let (tree, actual) =
+            nbt_format::compression::load_tree_file_auto(dir.path().join(name)).unwrap();
+        assert_eq!(actual, compression);
+        assert_eq!(tree.name, "custom");
+    }
+
+    let path = write_fixture(&dir, "existing.dat", CompressionType::GZip);
+    let before = std::fs::read(&path).unwrap();
+    let output = run(
+        dir.path(),
+        &["--path", "existing.dat", "--create", "{Value:42}"],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "existing.dat",
+            "--create",
+            "{Value:42}",
+            "--overwrite",
+            "--compression",
+            "none",
+            "--root-name",
+            "replacement",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let (tree, compression) =
+        nbt_format::compression::load_tree_file_auto(dir.path().join("existing.dat")).unwrap();
+    assert_eq!(compression, CompressionType::None);
+    assert_eq!(tree.name, "replacement");
+    assert_eq!(tree.root.unwrap().get("Value"), Some(&Tag::Int(42)));
+}
+
+#[test]
+fn large_snbt_can_be_read_from_a_file() {
+    let dir = TempDir::new("large-snbt");
+    write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let payload = format!("\"{}\"", "x".repeat(40_000));
+    std::fs::write(dir.path().join("payload.snbt"), &payload).unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Blob",
+            "--set",
+            "@payload.snbt",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let tree =
+        nbt_format::load_tree_file(dir.path().join("test.dat"), CompressionType::GZip).unwrap();
+    let root = tree.root.unwrap();
+    let Some(Tag::String(blob)) = root.get("Blob") else {
+        panic!(
+            "Blob has unexpected type: {:?}",
+            root.get("Blob").map(Tag::tag_type)
+        );
+    };
+    assert_eq!(blob.len(), 40_000);
+    assert!(blob.chars().all(|ch| ch == 'x'));
+
+    use std::process::{Command as ProcessCommand, Stdio};
+    let mut child = ProcessCommand::new(env!("CARGO_BIN_EXE_nbtutil"))
+        .current_dir(dir.path())
+        .args([
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.FromStdin",
+            "--set",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
 }
 
 #[test]
@@ -1583,9 +1843,13 @@ fn agent_tree_budget_truncates_large_trees_and_can_be_disabled() {
     );
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["results"][0]["tree_truncated"], true);
-    assert_eq!(value["results"][0]["tree"]["truncated"], true);
+    assert_eq!(value["results"][0]["tree"]["type"], "compound");
     assert_eq!(value["results"][0]["tree_budget_bytes"], 1024 * 1024);
-    assert!(value["results"][0]["tree"].get("children").is_none());
+    let children = value["results"][0]["tree"]["children"].as_array().unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0]["name"], "Bytes");
+    assert_eq!(children[0]["truncated"], true);
+    assert!(children[0].get("value").is_none());
 
     let output = run(
         dir.path(),

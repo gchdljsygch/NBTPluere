@@ -1,5 +1,5 @@
 use crate::options::{Command, Options};
-use crate::output::out_line;
+use crate::output::emit_line;
 use nbt_model::format::{json, snbt, Tag};
 use nbt_model::shared::{shared_to_tag, tag_to_shared, tag_type};
 use nbt_model::store::{parse_tag_text, NodeKind};
@@ -85,7 +85,7 @@ fn print_node(store: &NodeStore, id: NodeId, options: &Options, i18n: I18n) -> S
     } else {
         store.node_text(id).render(i18n)
     };
-    truncate_output(&text, options.max_output)
+    text
 }
 
 fn print_owned_tag(tag: &Tag, options: &Options, i18n: I18n) -> String {
@@ -99,28 +99,11 @@ fn print_owned_tag(tag: &Tag, options: &Options, i18n: I18n) -> String {
     } else {
         text
     };
-    truncate_output(&text, options.max_output)
+    text
 }
 
-fn truncate_output(text: &str, limit: Option<usize>) -> String {
-    let Some(limit) = limit.filter(|limit| *limit > 0) else {
-        return text.to_string();
-    };
-    if text.chars().count() <= limit {
-        return text.to_string();
-    }
-    if limit <= 3 {
-        return ".".repeat(limit);
-    }
-    let mut out = text.chars().take(limit - 3).collect::<String>();
-    out.push_str("...");
-    out
-}
-
-fn emit(options: &Options, text: &str) {
-    if !options.machine_json {
-        out_line(text);
-    }
+fn emit(options: &mut Options, text: &str) {
+    emit_line(options, text);
 }
 
 fn is_array_node(store: &NodeStore, id: NodeId) -> bool {
@@ -157,7 +140,7 @@ pub(super) fn can_process(store: &NodeStore, id: NodeId, options: &Options) -> b
 pub(super) fn process(
     store: &mut NodeStore,
     id: NodeId,
-    options: &Options,
+    options: &mut Options,
     i18n: I18n,
 ) -> Result<(), OperationError> {
     match options.command {
@@ -384,7 +367,7 @@ fn apply_tag_command(
         Command::Set => {
             let value = snbt::parse(options.values.first().ok_or(OperationError::MissingSnbt)?)
                 .map_err(|error| OperationError::Message(error.to_string()))?;
-            path.replace(&mut root_tag, value)
+            path.replace_or_create(&mut root_tag, value)
                 .map_err(|error| OperationError::Message(error.to_string()))?;
         }
         Command::Remove => {
@@ -392,6 +375,11 @@ fn apply_tag_command(
                 .map_err(|error| OperationError::Message(error.to_string()))?;
         }
         Command::Create => {
+            if !path.is_root() && (options.overwrite || options.root_name.is_some()) {
+                return Err(OperationError::Message(
+                    "--overwrite and --root-name require the root tag path '$'".to_string(),
+                ));
+            }
             let value = snbt::parse(options.values.first().ok_or(OperationError::MissingSnbt)?)
                 .map_err(|error| OperationError::Message(error.to_string()))?;
             if path.is_root() {
@@ -400,7 +388,9 @@ fn apply_tag_command(
                         TagPathError::NotCompound.to_string(),
                     ));
                 }
-                if !matches!(&root_tag, Tag::Compound(compound) if compound.is_empty()) {
+                if !options.overwrite
+                    && !matches!(&root_tag, Tag::Compound(compound) if compound.is_empty())
+                {
                     return Err(OperationError::Message(
                         TagPathError::AlreadyExists.to_string(),
                     ));
@@ -429,6 +419,14 @@ fn apply_tag_command(
     store
         .replace_document_root_tag(id, tag_to_shared(&root_tag))
         .map_err(|error| OperationError::Message(error.render(i18n)))?;
+    if options.command == Command::Create && path.is_root() {
+        if let Some(compression) = options.compression {
+            store.set_document_compression(id, compression);
+        }
+        if let Some(name) = &options.root_name {
+            store.set_document_root_name(id, name.clone());
+        }
+    }
     Ok(())
 }
 
@@ -437,7 +435,7 @@ fn print_subtree(
     id: NodeId,
     indent: &str,
     last: bool,
-    options: &Options,
+    options: &mut Options,
     i18n: I18n,
 ) {
     emit(

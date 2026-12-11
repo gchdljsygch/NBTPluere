@@ -55,10 +55,12 @@ cargo build --release
 新增功能尽量保持旧行为兼容，完整语法见 [`cli.md`](cli.md)：
 
 * `--tag-path` 使用独立标签路径语法（`$`、点号、引号键、正/负列表与数组下标、`[+]`），不改变 `--path`；对 `--print`、`--printtree`、`--setvalue` 和 SNBT 编辑命令都生效，支持直接修改 `LongArray[5]`
-* `--set`、`--remove`、`--create`、`--merge` 接收/操作 SNBT
+* `--set`、`--remove`、`--create`、`--merge` 接收/操作 SNBT；`set/merge` 自动创建缺失中间 compound，SNBT 可用 `@文件` 或 `-` 读取
+* `--create` 支持 `--compression=gzip|zlib|deflate|none`、`--root-name` 和显式 `--overwrite`
 * `--machine-json` 只输出一条机器可读 JSON，并返回非零退出码表示失败
 * `--agent` 返回类型化整树和绝对路径，int64 使用字符串避免 JS 精度丢失；`--max-tree-bytes` 限制树/选中值输出，`*.nbt` 与 `**` 只枚举文档目标
-* `--max-output` 截断人类可读标签输出；`--friendly-errors` 只切换为简洁错误文案，所有模式的失败都返回非零退出码
+* `--max-output` 限制文本总字符数或机器 JSON 总字节数；agent 树预算超限时保留部分树；`--friendly-errors` 只切换为简洁错误文案，所有模式的失败都返回非零退出码
+* 编辑命令通过 sidecar 文件锁串行化同一文件的跨进程读取—修改—保存，避免丢失并发更新
 * `--backup=bak|timestamp|never` 与 `--backup-dir` 配置备份，默认仍为 `.bak`
 * `--delete-file` 按备份策略备份后删除单个普通文件，拒绝通配符、目录和不存在的路径
 * `--byte-order=auto|big|little` 选择独立 NBT 载荷字节序，默认自动识别并保留小端；不会解析 Bedrock `level.dat` 头部或 LevelDB 容器

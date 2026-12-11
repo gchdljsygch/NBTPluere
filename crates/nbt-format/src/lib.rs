@@ -26,6 +26,7 @@ mod atomic_save;
 pub mod compound;
 pub mod compression;
 pub mod error;
+mod file_lock;
 pub mod io;
 pub mod json;
 pub mod numfmt;
@@ -41,6 +42,7 @@ pub use compression::{
     save_tree_file_with_order, CompressionType,
 };
 pub use error::{NbtError, RegionError, Result};
+pub use file_lock::FileLock;
 pub use io::{read_tag_value, write_tag_value, ByteOrder, NbtTree};
 pub use region::{RegionCoordinates, RegionFile, RegionKey};
 pub use save::{delete_file_with_options, BackupPolicy, SaveOptions};

@@ -27,6 +27,7 @@ nbt-text = { path = "crates/nbt-text" }
 nbt-format = { path = "crates/nbt-format" }
 nbt-model = { path = "crates/nbt-model" }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+fs2 = "0.4"
 
 [profile.release]
 opt-level = 3

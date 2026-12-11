@@ -76,6 +76,8 @@ cargo build --release
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Longs[5]' --set '42L'
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Longs[-1]' --setvalue '99'
 .\target\release\nbtutil.exe --path new.dat --create '{LevelName:"New World"}'
+.\target\release\nbtutil.exe --path raw.nbt --create '{Value:42}' --compression none --root-name custom
+.\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Blob' --set '@payload.snbt'
 
 # 新增：机器 JSON、输出截断、友好错误和备份策略
 .\target\release\nbtutil.exe --path level.dat --tag-path '$.Data.Player.Health' --print --machine-json

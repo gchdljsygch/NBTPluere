@@ -375,10 +375,23 @@ impl TagPath {
         }
     }
 
+    /// Replace a value, creating missing compound members along the way.
+    /// Existing scalar parents are never silently replaced.
+    pub fn replace_or_create(&self, root: &mut Tag, value: Tag) -> Result<(), TagPathError> {
+        if self.is_root() {
+            *root = value;
+            return Ok(());
+        }
+        let (parent_path, _) = self.split_last()?;
+        ensure_compound_path(root, &parent_path.segments)?;
+        self.replace(root, value)
+    }
+
     pub fn merge(&self, root: &mut Tag, value: Tag) -> Result<(), TagPathError> {
         let Tag::Compound(source) = value else {
             return Err(TagPathError::NotCompound);
         };
+        ensure_compound_path(root, &self.segments)?;
         let target = self.resolve_mut(root)?;
         let Tag::Compound(target) = target else {
             return Err(TagPathError::NotCompound);
@@ -419,6 +432,46 @@ impl TagPath {
         }
         Ok(current)
     }
+}
+
+fn ensure_compound_path(root: &mut Tag, segments: &[PathSegment]) -> Result<(), TagPathError> {
+    let mut current = root;
+    for segment in segments {
+        match segment {
+            PathSegment::Key(key) => {
+                let Tag::Compound(compound) = current else {
+                    return Err(TagPathError::NotCompound);
+                };
+                if !compound.contains_key(key) {
+                    compound.add(key.clone(), Tag::Compound(TagCompound::new()));
+                }
+                current = match current {
+                    Tag::Compound(compound) => {
+                        compound.get_mut(key).ok_or(TagPathError::NotFound)?
+                    }
+                    _ => unreachable!(),
+                };
+            }
+            PathSegment::Index(index) => {
+                let Tag::List(list) = current else {
+                    return Err(TagPathError::NotList);
+                };
+                current = list.get_mut(*index).ok_or(TagPathError::IndexOutOfRange)?;
+            }
+            PathSegment::IndexFromEnd(offset) => {
+                let Tag::List(list) = current else {
+                    return Err(TagPathError::NotList);
+                };
+                let index = list
+                    .len()
+                    .checked_sub(*offset)
+                    .ok_or(TagPathError::IndexOutOfRange)?;
+                current = list.get_mut(index).ok_or(TagPathError::IndexOutOfRange)?;
+            }
+            PathSegment::Append => return Err(TagPathError::NotFound),
+        }
+    }
+    Ok(())
 }
 
 fn resolve_owned_segments(root: &Tag, segments: &[PathSegment]) -> Result<Tag, TagPathError> {

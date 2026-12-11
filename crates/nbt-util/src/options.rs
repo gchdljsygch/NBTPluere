@@ -1,4 +1,4 @@
-use nbt_model::format::ByteOrder;
+use nbt_model::format::{ByteOrder, CompressionType};
 use nbt_text::{I18n, Key};
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Command {
@@ -30,6 +30,10 @@ pub(super) struct Options {
     pub(super) backup: Option<String>,
     pub(super) backup_dir: Option<String>,
     pub(super) byte_order: Option<ByteOrder>,
+    pub(super) compression: Option<CompressionType>,
+    pub(super) root_name: Option<String>,
+    pub(super) overwrite: bool,
+    pub(super) output_chars_used: usize,
 }
 
 const OPTION_NAMES: &[&str] = &[
@@ -56,6 +60,9 @@ const OPTION_NAMES: &[&str] = &[
     "backup",
     "backup-dir",
     "byte-order",
+    "compression",
+    "root-name",
+    "overwrite",
     "help",
 ];
 
@@ -74,6 +81,10 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
         backup: None,
         backup_dir: None,
         byte_order: None,
+        compression: None,
+        root_name: None,
+        overwrite: false,
+        output_chars_used: 0,
     };
     let mut current_key: Option<&'static str> = None;
     let mut index = 0;
@@ -229,6 +240,31 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
                     }
                 };
             }
+            "compression" => {
+                let (value, consumed) = required_value(inline_value, args, index, &name)?;
+                index += consumed;
+                options.compression = Some(match value.to_ascii_lowercase().as_str() {
+                    "gzip" | "gz" => CompressionType::GZip,
+                    "zlib" => CompressionType::Zlib,
+                    "deflate" => CompressionType::Deflate,
+                    "none" | "raw" => CompressionType::None,
+                    _ => {
+                        return Err(OptionError::InvalidValue {
+                            option: name,
+                            value,
+                        })
+                    }
+                });
+            }
+            "root-name" => {
+                let (value, consumed) = required_value(inline_value, args, index, &name)?;
+                index += consumed;
+                options.root_name = Some(value);
+            }
+            "overwrite" => {
+                no_value(inline_value, &name)?;
+                options.overwrite = true;
+            }
             "print" => {
                 no_value(inline_value, &name)?;
                 options.command = Command::Print;
@@ -250,6 +286,36 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
     }
 
     Ok(options)
+}
+
+pub(super) fn load_snbt_inputs(options: &mut Options) -> Result<(), std::io::Error> {
+    if !matches!(
+        options.command,
+        Command::Set | Command::Create | Command::Merge
+    ) {
+        return Ok(());
+    }
+    use std::io::Read;
+    for value in &mut options.values {
+        if value != "-" && !value.starts_with('@') {
+            continue;
+        }
+        let mut text = String::new();
+        if value == "-" {
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|error| {
+                    std::io::Error::other(format!("failed to read SNBT from stdin: {error}"))
+                })?;
+        } else {
+            let path = &value[1..];
+            text = std::fs::read_to_string(path).map_err(|error| {
+                std::io::Error::other(format!("failed to read SNBT file {path}: {error}"))
+            })?;
+        }
+        *value = text;
+    }
+    Ok(())
 }
 
 fn is_slash_option(argument: &str) -> bool {
@@ -306,6 +372,11 @@ fn no_value(inline: Option<String>, name: &str) -> Result<(), OptionError> {
 }
 
 pub(super) fn options_valid(options: &Options) -> bool {
+    if options.command != Command::Create
+        && (options.compression.is_some() || options.root_name.is_some() || options.overwrite)
+    {
+        return false;
+    }
     match options.command {
         Command::SetValue | Command::SetList => !options.values.is_empty(),
         Command::Set | Command::Create | Command::Merge => options.values.len() == 1,

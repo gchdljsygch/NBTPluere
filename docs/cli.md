@@ -30,8 +30,9 @@
 `--set`、`--create`、`--merge` 都接收标准 SNBT 文本：
 
 ```powershell
-# 替换标签，允许改变 compound 成员的标签类型
+# 替换标签，允许改变 compound 成员的标签类型；缺失的中间 compound 会自动创建
 nbtutil --path level.dat --tag-path '$.Data.Player.Health' --set '20s'
+nbtutil --path level.dat --tag-path '$.New.Nested.Value' --set '42'
 
 # 直接修改 LongArray 元素；负索引从数组末尾计数
 nbtutil --path level.dat --tag-path '$.Data.Longs[5]' --set '42L'
@@ -43,15 +44,28 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Metadata' --create '{Flags:[B
 # 向列表追加；也可以直接写 --tag-path '$.Inventory'
 nbtutil --path level.dat --tag-path '$.Data.Player.Inventory[+]' --create '{id:"minecraft:stone",Count:1b}'
 
-# 递归合并 compound；同名 compound 深度合并，其他值替换
+# 递归合并 compound；同名 compound 深度合并，其他值替换；缺失目标会先创建空 compound
 nbtutil --path level.dat --tag-path '$.Data' --merge '{Player:{Health:20s},GameRules:{doDaylightCycle:0b}}'
+nbtutil --path level.dat --tag-path '$.New.Merged' --merge '{Flag:1b}'
 
 # 删除标签；根 `$` 不可删除
 nbtutil --path level.dat --tag-path '$.Data.Player.OldTag' --remove
 
 # 文件不存在时，用 --create 创建新的 gzip NBT 文件
 nbtutil --path new.dat --create '{LevelName:"New World"}'
+
+# 新建未压缩文件并指定根名称
+nbtutil --path raw.nbt --create '{Value:42}' --compression none --root-name custom
+
+# 显式覆盖已有文档根，同时更换压缩格式和根名称
+nbtutil --path existing.dat --create '{Value:42}' --overwrite --compression zlib --root-name replacement
+
+# 大 SNBT 从文件读取，避免 Windows 命令行长度限制；也可用 - 从 stdin 读取
+nbtutil --path level.dat --tag-path '$.Data.Blob' --set '@payload.snbt'
+Get-Content -Raw payload.snbt | nbtutil --path level.dat --tag-path '$.Data.Blob' --set -
 ```
+
+`--set` 和 `--merge` 只自动创建缺失的 compound 中间节点，不会覆盖已有的标量或列表父节点，也不会隐式扩展列表下标。`--create` 默认仍拒绝覆盖非空根；`--overwrite` 只用于根标签路径 `$`，`--compression` 和 `--root-name` 也仅用于根创建/替换。新建文件默认 `gzip`、根名称空字符串。
 
 SNBT 支持：
 
@@ -80,7 +94,7 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Health' --print --machine-jso
 约定：
 
 - 标准输出只包含一条 JSON；人类可读的进度、`OK` 和汇总不会输出。
-- `results[].type` 显式说明 NBT 类型；`byte` 和字节数组按有符号数值输出。
+- `results[].type` 显式说明 NBT 类型；`byte` 和字节数组按有符号数值输出。`long` 和 `long_array` 始终输出十进制字符串，避免 JavaScript `JSON.parse` 丢失超过 53 位的精度。
 - 成功的编辑结果包含 `results[].validated:true`，表示保存前即时校验已通过。
 - 非有限浮点数输出为字符串，避免生成非法 JSON。
 - 参数、标签路径、读取或操作失败时返回 `{"ok":false,...}`，进程退出码非零；批量中单个目标的读取或操作失败会在 `results[].error` 中保留具体原因。
@@ -138,7 +152,7 @@ Agent 成功响应示例（节选）：
 - `tree` 始终从文档根开始，而不是只返回 `--tag-path` 选中的子树。region chunk 的文档路径形如 `C:/world/r.0.0.mca/5.7`。
 - 每个节点都有 `name` 和 `type`。标量与 primitive array 使用 `value`；compound 使用 `children`；list 额外包含 `element_type`，其子节点名称是字符串形式的索引。
 - `byte` 和字节数组按有符号数值输出；非有限浮点数输出为字符串。`long` 和 `long_array` 的数值统一输出为十进制字符串，避免 JavaScript `number` 丢失超过 53 位的精度。
-- `--max-tree-bytes` 默认 `1048576`（1 MiB），分别限制单个结果的 `tree` 和选中 `value` 的 JSON 字节数；`0` 表示不限。超限时对应字段变为 `{"truncated":true}`，并增加 `tree_truncated`/`value_truncated`、实际字节数和预算字段，避免大文件把响应放大到数十 MB。
+- `--max-tree-bytes` 默认 `1048576`（1 MiB），分别限制单个结果的 `tree` 和选中 `value` 的 JSON 字节数；`0` 表示不限。树超限时保留根路径和预算内可容纳的兄弟/子节点，无法容纳的节点变为带 `original_bytes` 的 `{"name":...,"type":...,"truncated":true}`，不会再把整树替换成一个标记；同时增加 `tree_truncated`、实际完整字节数和预算字段。选中值超限时仍使用 `{"truncated":true}`。
 - 编辑结果中的树在保存和即时校验成功后生成，不受 `--max-output` 截断影响。编辑失败时不返回 `tree`，避免把未提交的内存状态误认为文件内容。
 - `--print`/`--printtree` 遇到目录时会展开为目录下的文档目标；region 文件会展开到 chunk。通配符或目录选中多个目标时，每个成功结果分别附带自己的树。`--delete-file` 没有 NBT 树，只返回 `deleted:true`。
 - 不带 `--agent` 的 `--machine-json` 保持原有响应结构，不添加 `mode`、`tree` 或 agent 专用截断字段。
@@ -155,16 +169,23 @@ Agent 模式区分两类失败：
 ## 输出与错误策略
 
 ```powershell
-# 每个标签显示行最多 120 个字符，超出部分变为 ...
+# 本次命令的文本总输出最多 120 个字符（包含换行），超出部分变为 ...
 nbtutil --path level.dat --printtree --max-output 120
+
+# 机器 JSON 的总输出最多 1 MiB；超限时保留有效 JSON 并标记 output_truncated
+nbtutil --path level.dat --print --machine-json --max-output 1048576
 
 # 简洁错误输出
 nbtutil --path level.dat --tag-path '$.Data.Player.Health' --set 'bad' --friendly-errors
 ```
 
-`--max-output 0` 表示不截断。截断按 Unicode 字符计数，不影响文件内容。
+`--max-output 0` 表示不截断。文本模式按 Unicode 字符计算整个命令的标准输出（含换行），因此 `--printtree` 不会无限增长；机器 JSON 按 UTF-8 字节计算完整响应。机器 JSON 超限时先将 `tree`/`value` 替换为截断标记，如仍超限则保留 `ok`、`command`、`mode`、`summary` 等摘要并增加 `output_truncated:true` 和 `original_output_bytes`。输出截断不会改变文件内容或命令退出码。
 
 文件不存在、路径未匹配、NBT 读取失败、标签路径不存在和编辑失败在默认文本模式、`--friendly-errors` 与 `--machine-json` 下都会返回非零退出码。`--friendly-errors` 只改变错误文案，不再单独控制退出码。
+
+## 并发编辑
+
+编辑命令在读取文档前会获取跨进程排他锁，直到保存完成并释放文档。锁保存在文档旁的 `<文件名>.nbtutil.lock` sidecar 文件中，避免原子替换导致锁失效；锁文件会保留，但内容为空，可安全删除（删除前应确保没有编辑器正在运行）。只读命令和 GUI 默认不获取该锁。并发修改同一文件时会串行读取最新内容，避免后保存者覆盖先保存者的更新。
 
 ## 单文件即时校验
 

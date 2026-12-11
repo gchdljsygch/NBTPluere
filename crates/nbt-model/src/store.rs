@@ -8,7 +8,7 @@
 use crate::shared::SharedCell;
 use crate::{EditError, NodeText, StoreError};
 use nbt_text::I18n;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -158,6 +158,9 @@ pub struct NodeStore {
     pending_errors: std::collections::VecDeque<StoreError>,
     save_options: SaveOptions,
     open_byte_order: Option<ByteOrder>,
+    document_locks: Vec<nbt_format::FileLock>,
+    locked_paths: HashSet<PathBuf>,
+    lock_documents: bool,
 }
 
 pub struct ExpandSet(pub std::collections::HashMap<String, ExpandSet>);
@@ -179,6 +182,9 @@ impl NodeStore {
             pending_errors: Default::default(),
             save_options: SaveOptions::default(),
             open_byte_order: Some(ByteOrder::Big),
+            document_locks: Vec::new(),
+            locked_paths: HashSet::new(),
+            lock_documents: false,
         }
     }
 
@@ -203,6 +209,29 @@ impl NodeStore {
 
     pub fn open_byte_order_mode(&self) -> Option<ByteOrder> {
         self.open_byte_order
+    }
+
+    /// Hold a cross-process lock before loading a document. Locks live until
+    /// the store is dropped so concurrent CLI edits cannot overwrite stale data.
+    pub fn set_document_locking(&mut self, enabled: bool) {
+        self.lock_documents = enabled;
+    }
+
+    pub fn lock_document(&mut self, path: &Path) -> Result<(), StoreError> {
+        if !self.lock_documents {
+            return Ok(());
+        }
+        let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if self.locked_paths.contains(&key) {
+            return Ok(());
+        }
+        let lock = nbt_format::FileLock::acquire(path).map_err(|source| StoreError::ReadFile {
+            path: path.to_path_buf(),
+            source: source.into(),
+        })?;
+        self.locked_paths.insert(key);
+        self.document_locks.push(lock);
+        Ok(())
     }
 
     // ------------------------------------------------------------------
@@ -607,6 +636,17 @@ impl NodeStore {
     pub fn expand(&mut self, id: NodeId) -> Result<(), StoreError> {
         if self.is_expanded(id) {
             return Ok(());
+        }
+        match self.kind(id) {
+            NodeKind::NbtFile {
+                path, tree: None, ..
+            }
+            | NodeKind::RegionFile { path, .. }
+            | NodeKind::CubicRegion { path, .. } => {
+                let path = path.clone();
+                self.lock_document(&path)?;
+            }
+            _ => {}
         }
         let result = match self.kind(id) {
             NodeKind::Tag { .. } => {
@@ -1817,6 +1857,27 @@ impl NodeStore {
         self.set_data_modified(id, true);
         self.rebuild_expanded_children(id);
         Ok(())
+    }
+
+    pub fn set_document_compression(&mut self, id: NodeId, compression: CompressionType) {
+        if let NodeKind::NbtFile {
+            compression: slot, ..
+        } = &mut self.node_mut(id).kind
+        {
+            *slot = compression;
+        }
+    }
+
+    pub fn set_document_root_name(&mut self, id: NodeId, name: String) {
+        match &mut self.node_mut(id).kind {
+            NodeKind::NbtFile {
+                tree: Some(tree), ..
+            }
+            | NodeKind::RegionChunk {
+                tree: Some(tree), ..
+            } => tree.name = name,
+            _ => {}
+        }
     }
 
     fn rebuild_expanded_children(&mut self, id: NodeId) {

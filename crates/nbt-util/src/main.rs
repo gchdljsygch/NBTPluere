@@ -17,8 +17,8 @@ use nbt_model::{
 };
 use nbt_text::{I18n, Key};
 use operations::{can_process, process};
-use options::{options_valid, parse_options, Command};
-use output::{out_line, print_help, print_usage};
+use options::{load_snbt_inputs, options_valid, parse_options, Command};
+use output::{emit_line, emit_machine_json, out_line, print_help, print_usage};
 use serde_json::{json, Value};
 
 fn main() {
@@ -38,7 +38,7 @@ fn run(args: &[String]) -> i32 {
             .iter()
             .any(|arg| matches!(arg.as_str(), "--machine-json" | "--json-machine"));
     let friendly_requested = args.iter().any(|arg| arg == "--friendly-errors");
-    let options = match parse_options(args) {
+    let mut options = match parse_options(args) {
         Ok(options) => options,
         Err(error) => {
             let message = error.render(i18n);
@@ -59,11 +59,20 @@ fn run(args: &[String]) -> i32 {
         }
     };
 
+    if let Err(error) = load_snbt_inputs(&mut options) {
+        let message = error.to_string();
+        if options.machine_json {
+            return print_machine_error_for_options(&options, "invalid_snbt_input", &message, 2);
+        }
+        eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
+        return 2;
+    }
+
     if options.command == Command::Help {
         if options.machine_json {
             let mut result = json!({"ok": true, "command": "help"});
             add_agent_mode(&mut result, options.agent);
-            out_line(&result.to_string());
+            emit_machine_json(&mut options, &mut result);
         } else {
             print_help(i18n);
         }
@@ -129,7 +138,8 @@ fn run(args: &[String]) -> i32 {
     };
 
     if options.command == Command::DeleteFile {
-        return delete_file(path, &options, &save_options, i18n);
+        let delete_path = path.to_string();
+        return delete_file(&delete_path, &mut options, &save_options, i18n);
     }
 
     let tag_path = match TagPath::parse(options.tag_path.as_deref().unwrap_or("$")) {
@@ -151,6 +161,7 @@ fn run(args: &[String]) -> i32 {
     let mut store = NodeStore::new();
     store.set_save_options(save_options);
     store.set_open_byte_order_mode(options.byte_order);
+    store.set_document_locking(command_edits_document(options.command));
     let enumerator = NbtPathEnumerator::new(path);
     let (mut targets, mut path_errors) = enumerator.enumerate_with_errors(&mut store);
     if targets.is_empty()
@@ -161,10 +172,26 @@ fn run(args: &[String]) -> i32 {
         let tree = NbtTree::new();
         let root = store.add_root(NodeKind::NbtFile {
             path: path.into(),
-            compression: CompressionType::GZip,
+            compression: options.compression.unwrap_or(CompressionType::GZip),
             byte_order: options.byte_order.unwrap_or(ByteOrder::Big),
             tree: tree_to_shared(&tree),
         });
+        if let Err(error) = store.lock_document(std::path::Path::new(path)) {
+            let message = error.render(i18n);
+            if options.machine_json {
+                return print_machine_error_for_options(&options, "read_failed", &message, 1);
+            }
+            eprintln!("{}", i18n.format(Key::CliReadError, &[&message]));
+            return 1;
+        }
+        if !options.overwrite && std::path::Path::new(path).exists() {
+            let message = nbt_model::TagPathError::AlreadyExists.to_string();
+            if options.machine_json {
+                return print_machine_error_for_options(&options, "already_exists", &message, 1);
+            }
+            eprintln!("{}", i18n.format(Key::CliReadError, &[&message]));
+            return 1;
+        }
         targets.push(root);
     }
 
@@ -231,7 +258,7 @@ fn run(args: &[String]) -> i32 {
         if !can_process(&store, target, &options) {
             let message = i18n.text(Key::CliInvalidCommand);
             emit(
-                &options,
+                &mut options,
                 &i18n.format(Key::CliInvalidCommand, &[&node_path]),
             );
             fail_count += 1;
@@ -245,7 +272,7 @@ fn run(args: &[String]) -> i32 {
         if options.agent {
             if let Err(error) = store.expand(target) {
                 let message = error.render(i18n);
-                emit(&options, &i18n.format(Key::CliApply, &[&node_path]));
+                emit(&mut options, &i18n.format(Key::CliApply, &[&node_path]));
                 fail_count += 1;
                 machine_fail += 1;
                 results.push(json!({
@@ -257,8 +284,8 @@ fn run(args: &[String]) -> i32 {
             }
         }
 
-        if let Err(error) = process(&mut store, target, &options, i18n) {
-            emit(&options, &i18n.format(Key::CliApply, &[&node_path]));
+        if let Err(error) = process(&mut store, target, &mut options, i18n) {
+            emit(&mut options, &i18n.format(Key::CliApply, &[&node_path]));
             if options.friendly_errors {
                 let detail = format!("{node_path}: {}", error.render(i18n));
                 eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&detail]));
@@ -280,7 +307,7 @@ fn run(args: &[String]) -> i32 {
         if validated {
             if let Err(error) = validate_root(&store, root) {
                 let message = i18n.format(Key::CliValidationFailed, &[&error.render(i18n)]);
-                emit(&options, &i18n.format(Key::CliApply, &[&node_path]));
+                emit(&mut options, &i18n.format(Key::CliApply, &[&node_path]));
                 if options.friendly_errors {
                     let detail = format!("{node_path}: {message}");
                     eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&detail]));
@@ -318,7 +345,7 @@ fn run(args: &[String]) -> i32 {
             return 2;
         }
 
-        emit(&options, &i18n.format(Key::CliOk, &[&node_path]));
+        emit(&mut options, &i18n.format(Key::CliOk, &[&node_path]));
         success_count += 1;
         if options.machine_json {
             machine_success += 1;
@@ -343,12 +370,12 @@ fn run(args: &[String]) -> i32 {
             "summary": {"succeeded": machine_success, "failed": machine_fail},
         });
         add_agent_mode(&mut result, options.agent);
-        out_line(&result.to_string());
+        emit_machine_json(&mut options, &mut result);
         return if ok { 0 } else { machine_exit_code };
     }
 
     emit(
-        &options,
+        &mut options,
         &i18n.format(Key::CliSummary, &[&success_count, &fail_count]),
     );
     if fail_count > 0 {
@@ -360,7 +387,7 @@ fn run(args: &[String]) -> i32 {
 
 fn delete_file(
     path: &str,
-    options: &options::Options,
+    options: &mut options::Options,
     save_options: &SaveOptions,
     i18n: I18n,
 ) -> i32 {
@@ -394,7 +421,7 @@ fn delete_file(
                     "summary": {"succeeded": 1, "failed": 0},
                 });
                 add_agent_mode(&mut result, options.agent);
-                out_line(&result.to_string());
+                emit_machine_json(options, &mut result);
             } else {
                 emit(options, &i18n.format(Key::CliOk, &[&path]));
                 emit(options, &i18n.format(Key::CliSummary, &[&1, &0]));
@@ -417,10 +444,8 @@ fn delete_file(
     }
 }
 
-fn emit(options: &options::Options, text: &str) {
-    if !options.machine_json {
-        out_line(text);
-    }
+fn emit(options: &mut options::Options, text: &str) {
+    emit_line(options, text);
 }
 
 fn add_agent_mode(result: &mut Value, agent: bool) {
@@ -450,19 +475,15 @@ fn add_agent_tree(
     };
     let root = shared_to_tag(&root);
     result["tree_path"] = json!(agent_node_path(store, document));
-    let tree = tag_to_structured_node(&root, &name);
-    let tree_bytes = serde_json::to_vec(&tree).map_or(usize::MAX, |bytes| bytes.len());
+    let tree_bytes = structured_node_bytes(&root, &name);
     if options.max_tree_bytes > 0 && tree_bytes > options.max_tree_bytes {
-        result["tree"] = json!({
-            "name": name,
-            "type": tag_type_name(&root),
-            "truncated": true,
-        });
-        result["tree_truncated"] = json!(true);
+        let (tree, _, truncated) = budgeted_structured_node(&root, &name, options.max_tree_bytes);
+        result["tree"] = tree;
+        result["tree_truncated"] = json!(truncated);
         result["tree_bytes"] = json!(tree_bytes);
         result["tree_budget_bytes"] = json!(options.max_tree_bytes);
     } else {
-        result["tree"] = tree;
+        result["tree"] = tag_to_structured_node(&root, &name);
     }
 }
 
@@ -634,6 +655,112 @@ fn tag_to_structured_node(tag: &Tag, name: &str) -> Value {
     }
 }
 
+fn structured_node_bytes(tag: &Tag, name: &str) -> usize {
+    match tag {
+        Tag::Compound(compound) => {
+            let mut bytes = serde_json::to_vec(&tag_to_structured_node(
+                &Tag::Compound(nbt_model::format::TagCompound::new()),
+                name,
+            ))
+            .unwrap_or_default()
+            .len();
+            for (index, (key, value)) in compound.iter().enumerate() {
+                bytes += structured_node_bytes(value, key) + usize::from(index > 0);
+            }
+            bytes
+        }
+        Tag::List(list) => {
+            let empty = Tag::List(nbt_model::format::TagList::new(list.value_type()));
+            let mut bytes = serde_json::to_vec(&tag_to_structured_node(&empty, name))
+                .unwrap_or_default()
+                .len();
+            for (index, value) in list.items().iter().enumerate() {
+                bytes += structured_node_bytes(value, &index.to_string()) + usize::from(index > 0);
+            }
+            bytes
+        }
+        _ => serde_json::to_vec(&tag_to_structured_node(tag, name))
+            .unwrap_or_default()
+            .len(),
+    }
+}
+
+fn budgeted_structured_node(tag: &Tag, name: &str, budget: usize) -> (Value, usize, bool) {
+    let full_bytes = structured_node_bytes(tag, name);
+    if full_bytes <= budget {
+        return (tag_to_structured_node(tag, name), full_bytes, false);
+    }
+    let marker = json!({
+        "name": name,
+        "type": tag_type_name(tag),
+        "truncated": true,
+        "original_bytes": full_bytes,
+    });
+    match tag {
+        Tag::Compound(compound) => {
+            let mut node = json!({"name": name, "type": "compound", "children": []});
+            let mut used = serde_json::to_vec(&node).map_or(0, |bytes| bytes.len());
+            let children = node["children"].as_array_mut().unwrap();
+            for (key, value) in compound.iter() {
+                let child_bytes = structured_node_bytes(value, key);
+                let extra = child_bytes + usize::from(!children.is_empty());
+                if used + extra <= budget {
+                    children.push(tag_to_structured_node(value, key));
+                    used += extra;
+                    continue;
+                }
+                let child_marker = json!({
+                    "name": key,
+                    "type": tag_type_name(value),
+                    "truncated": true,
+                    "original_bytes": child_bytes,
+                });
+                let marker_bytes = serde_json::to_vec(&child_marker).map_or(0, |bytes| bytes.len());
+                if used + marker_bytes + usize::from(!children.is_empty()) <= budget {
+                    children.push(child_marker);
+                }
+                break;
+            }
+            let used = serde_json::to_vec(&node).map_or(used, |bytes| bytes.len());
+            (node, used, true)
+        }
+        Tag::List(list) => {
+            let mut node = json!({
+                "name": name,
+                "type": "list",
+                "element_type": tag_type_value_name(list.value_type()),
+                "children": [],
+            });
+            let mut used = serde_json::to_vec(&node).map_or(0, |bytes| bytes.len());
+            let children = node["children"].as_array_mut().unwrap();
+            for (index, value) in list.items().iter().enumerate() {
+                let child_name = index.to_string();
+                let child_bytes = structured_node_bytes(value, &child_name);
+                let extra = child_bytes + usize::from(!children.is_empty());
+                if used + extra <= budget {
+                    children.push(tag_to_structured_node(value, &child_name));
+                    used += extra;
+                    continue;
+                }
+                let child_marker = json!({
+                    "name": child_name,
+                    "type": tag_type_name(value),
+                    "truncated": true,
+                    "original_bytes": child_bytes,
+                });
+                let marker_bytes = serde_json::to_vec(&child_marker).map_or(0, |bytes| bytes.len());
+                if used + marker_bytes + usize::from(!children.is_empty()) <= budget {
+                    children.push(child_marker);
+                }
+                break;
+            }
+            let used = serde_json::to_vec(&node).map_or(used, |bytes| bytes.len());
+            (node, used, true)
+        }
+        _ => (marker, full_bytes, true),
+    }
+}
+
 fn tag_type_value_name(tag_type: nbt_model::TagType) -> &'static str {
     match tag_type {
         nbt_model::TagType::End => "end",
@@ -740,7 +867,7 @@ fn tag_to_json(tag: &Tag) -> Value {
         Tag::Byte(value) => json!(*value as i8),
         Tag::Short(value) => json!(value),
         Tag::Int(value) => json!(value),
-        Tag::Long(value) => json!(value),
+        Tag::Long(value) => json!(value.to_string()),
         Tag::Float(value) => finite_f64(*value as f64),
         Tag::Double(value) => finite_f64(*value),
         Tag::ByteArray(values) => {
@@ -756,7 +883,12 @@ fn tag_to_json(tag: &Tag) -> Value {
             Value::Object(map)
         }
         Tag::IntArray(values) => json!(values),
-        Tag::LongArray(values) => json!(values),
+        Tag::LongArray(values) => {
+            json!(values
+                .iter()
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>())
+        }
         Tag::ShortArray(values) => json!(values),
         Tag::End => Value::Null,
     }
@@ -804,7 +936,7 @@ fn print_operation_error(
         "summary": {"succeeded": 0, "failed": 1},
     });
     add_agent_mode(&mut result, options.agent);
-    out_line(&result.to_string());
+    emit_machine_json(options, &mut result);
     exit_code
 }
 
@@ -814,7 +946,13 @@ fn print_machine_error_for_options(
     message: &str,
     exit_code: i32,
 ) -> i32 {
-    print_machine_error_with_agent(options.agent, code, message, exit_code)
+    let mut result = json!({
+        "ok": false,
+        "error": {"code": code, "message": message},
+    });
+    add_agent_mode(&mut result, options.agent);
+    emit_machine_json(options, &mut result);
+    exit_code
 }
 
 fn print_machine_error_with_agent(agent: bool, code: &str, message: &str, exit_code: i32) -> i32 {

@@ -10,5 +10,6 @@ license.workspace = true
 nbt-text.workspace = true
 flate2.workspace = true
 tempfile = "3"
+fs2.workspace = true
 
 [dev-dependencies]
