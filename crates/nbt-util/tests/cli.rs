@@ -164,6 +164,205 @@ fn setvalue_writes_value() {
 }
 
 #[test]
+fn simulate_previews_edit_without_writing_or_creating_sidecars() {
+    let dir = TempDir::new("simulate-edit");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let original = std::fs::read(&path).unwrap();
+    let entries_before = std::fs::read_dir(dir.path()).unwrap().count();
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--set",
+            "42s",
+            "--simulate",
+        ],
+    );
+    let text = stdout(&output);
+    assert!(output.status.success(), "{output:?}");
+    assert!(text.contains("SIMULATED (not saved)"), "{text}");
+    assert!(text.contains("Health:42s"), "{text}");
+    assert!(!text.contains(": OK"), "{text}");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(!dir.path().join("test.dat.bak").exists());
+    assert!(!dir.path().join("test.dat.nbtutil.lock").exists());
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        entries_before
+    );
+}
+
+#[test]
+fn simulate_machine_json_contains_typed_value_snbt_and_agent_tree() {
+    let dir = TempDir::new("simulate-machine");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let original = std::fs::read(&path).unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--set",
+            "42s",
+            "--simulate",
+            "--agent",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(stderr(&output).is_empty(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["simulated"], true);
+    assert_eq!(value["results"][0]["simulated"], true);
+    assert_eq!(value["results"][0]["saved"], false);
+    assert_eq!(value["results"][0]["validated"], true);
+    assert_eq!(value["results"][0]["type"], "short");
+    assert_eq!(value["results"][0]["value"], 42);
+    let preview = value["results"][0]["preview"].as_str().unwrap();
+    let tree = nbt_format::snbt::parse(preview).unwrap();
+    let Tag::Compound(root) = tree else {
+        panic!("preview root is not a compound");
+    };
+    let Tag::Compound(level) = root.get("Level").unwrap() else {
+        panic!("Level is not a compound");
+    };
+    assert_eq!(level.get("Health"), Some(&Tag::Short(42)));
+    assert_eq!(
+        value["results"][0]["tree"]["children"][0]["name"],
+        "LevelName"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn simulate_nested_setvalue_previews_the_selected_tag() {
+    let dir = TempDir::new("simulate-nested");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let original = std::fs::read(&path).unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat/Level/Health",
+            "--setvalue",
+            "15",
+            "--simulate",
+        ],
+    );
+    let text = stdout(&output);
+    assert!(output.status.success(), "{output:?}");
+    assert!(text.lines().any(|line| line == "15s"), "{text}");
+    assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn simulate_create_missing_file_does_not_create_it() {
+    let dir = TempDir::new("simulate-create");
+    let output = run(
+        dir.path(),
+        &["--path", "new.dat", "--create", "{Value:42}", "--simulate"],
+    );
+    let text = stdout(&output);
+    assert!(output.status.success(), "{output:?}");
+    assert!(text.contains("{Value:42}"), "{text}");
+    assert!(!dir.path().join("new.dat").exists());
+    assert!(!dir.path().join("new.dat.nbtutil.lock").exists());
+}
+
+#[test]
+fn simulate_json_export_writes_preview_to_stdout_only() {
+    let dir = TempDir::new("simulate-json");
+    let mut root = TagCompound::new();
+    root.add("Name", Tag::String("Steve".into()));
+    save_tree_file(
+        dir.path().join("test.dat"),
+        CompressionType::GZip,
+        &NbtTree::with_root("root", root),
+    )
+    .unwrap();
+    for machine in [false, true] {
+        let mut args = vec!["--path", "test.dat", "--json", "level.json", "--simulate"];
+        if machine {
+            args.push("--machine-json");
+        }
+        let output = run(dir.path(), &args);
+        assert!(output.status.success(), "{output:?}");
+        let preview: serde_json::Value = if machine {
+            let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(value["simulated"], true);
+            assert_eq!(value["results"][0]["saved"], false);
+            serde_json::from_str(value["results"][0]["preview"].as_str().unwrap()).unwrap()
+        } else {
+            let text = stdout(&output);
+            let json_text = &text[text.find('{').unwrap()..text.rfind('}').unwrap() + 1];
+            serde_json::from_str(json_text).unwrap_or_else(|error| panic!("{error}: {json_text:?}"))
+        };
+        assert_eq!(preview["Name"], "Steve");
+        assert!(!dir.path().join("level.json").exists());
+    }
+}
+
+#[test]
+fn simulate_delete_keeps_file_and_creates_no_backup() {
+    let dir = TempDir::new("simulate-delete");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let original = std::fs::read(&path).unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--delete-file",
+            "--simulate",
+            "--machine-json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["simulated"], true);
+    assert_eq!(value["results"][0]["deleted"], false);
+    assert_eq!(value["results"][0]["simulated"], true);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(!dir.path().join("test.dat.bak").exists());
+}
+
+#[test]
+fn simulate_rejects_read_only_commands_and_invalid_edits_without_writing() {
+    let dir = TempDir::new("simulate-invalid");
+    let path = write_fixture(&dir, "test.dat", CompressionType::GZip);
+    let original = std::fs::read(&path).unwrap();
+    let output = run(dir.path(), &["--path", "test.dat", "--print", "--simulate"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(stdout(&output).contains("Invalid options"), "{output:?}");
+
+    let output = run(
+        dir.path(),
+        &[
+            "--path",
+            "test.dat",
+            "--tag-path",
+            "$.Level.Health",
+            "--set",
+            "128b",
+            "--simulate",
+            "--machine-json",
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["summary"]["failed"], 1);
+    assert!(value["results"][0].get("preview").is_none());
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert!(!dir.path().join("test.dat.bak").exists());
+    assert!(!dir.path().join("test.dat.nbtutil.lock").exists());
+}
+
+#[test]
 fn setvalue_string_and_float() {
     let dir = TempDir::new("setvalue2");
     write_fixture(&dir, "test.dat", CompressionType::GZip);
@@ -280,6 +479,7 @@ fn help_lists_options() {
     assert!(text.contains("-compression=VALUE"));
     assert!(text.contains("-root-name=VALUE"));
     assert!(text.contains("-overwrite"));
+    assert!(text.contains("-simulate"));
     assert!(text.contains("-delete-file"));
 }
 

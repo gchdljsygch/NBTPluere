@@ -161,7 +161,7 @@ fn run(args: &[String]) -> i32 {
     let mut store = NodeStore::new();
     store.set_save_options(save_options);
     store.set_open_byte_order_mode(options.byte_order);
-    store.set_document_locking(command_edits_document(options.command));
+    store.set_document_locking(!options.simulate && command_edits_document(options.command));
     let enumerator = NbtPathEnumerator::new(path);
     let (mut targets, mut path_errors) = enumerator.enumerate_with_errors(&mut store);
     if targets.is_empty()
@@ -324,34 +324,62 @@ fn run(args: &[String]) -> i32 {
                 continue;
             }
         }
-        if let Err(error) = store.save(root) {
-            let message = error.render(i18n);
-            if options.machine_json {
-                fail_count += 1;
-                machine_fail += 1;
-                machine_exit_code = 2;
-                results.push(json!({
-                    "path": node_path,
-                    "ok": false,
-                    "error": message,
-                }));
-                continue;
+        if !options.simulate {
+            if let Err(error) = store.save(root) {
+                let message = error.render(i18n);
+                if options.machine_json {
+                    fail_count += 1;
+                    machine_fail += 1;
+                    machine_exit_code = 2;
+                    results.push(json!({
+                        "path": node_path,
+                        "ok": false,
+                        "error": message,
+                    }));
+                    continue;
+                }
+                if options.friendly_errors {
+                    eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
+                } else {
+                    eprintln!("{}", i18n.format(Key::CliException, &[&message]));
+                }
+                return 2;
             }
-            if options.friendly_errors {
-                eprintln!("{}", i18n.format(Key::CliFriendlyError, &[&message]));
-            } else {
-                eprintln!("{}", i18n.format(Key::CliException, &[&message]));
-            }
-            return 2;
         }
 
-        emit(&mut options, &i18n.format(Key::CliOk, &[&node_path]));
+        if options.simulate {
+            emit(&mut options, &i18n.format(Key::CliSimulated, &[&node_path]));
+            if command_edits_document(options.command) {
+                if let Some(root) = store.document_root_tag(target) {
+                    emit(
+                        &mut options,
+                        &nbt_model::format::snbt::serialize(&shared_to_tag(&root)),
+                    );
+                }
+            }
+        } else {
+            emit(&mut options, &i18n.format(Key::CliOk, &[&node_path]));
+        }
         success_count += 1;
         if options.machine_json {
             machine_success += 1;
             let mut result = json!({"path": node_path, "ok": true});
             if validated {
                 result["validated"] = json!(true);
+            }
+            if options.simulate {
+                result["simulated"] = json!(true);
+                result["saved"] = json!(false);
+                if command_edits_document(options.command) {
+                    if let Some(root) = store.document_root_tag(target) {
+                        result["preview"] =
+                            json!(nbt_model::format::snbt::serialize(&shared_to_tag(&root)));
+                    }
+                } else if options.command == Command::Json {
+                    if let Ok(preview) = operations::json_export_text(&mut store, target) {
+                        result["preview"] = json!(preview);
+                    }
+                }
             }
             add_machine_value(&mut result, &store, target, &tag_path, &options);
             if options.agent {
@@ -370,6 +398,7 @@ fn run(args: &[String]) -> i32 {
             "summary": {"succeeded": machine_success, "failed": machine_fail},
         });
         add_agent_mode(&mut result, options.agent);
+        add_simulation_mode(&mut result, options.simulate);
         emit_machine_json(&mut options, &mut result);
         return if ok { 0 } else { machine_exit_code };
     }
@@ -404,6 +433,29 @@ fn delete_file(
             eprintln!("{}", i18n.format(Key::CliReadError, &[&message]));
         }
         return 1;
+    }
+
+    if options.simulate {
+        if options.machine_json {
+            let result_path = if options.agent {
+                normalize_agent_path(path)
+            } else {
+                path.to_string()
+            };
+            let mut result = json!({
+                "ok": true,
+                "command": "delete_file",
+                "results": [{"path": result_path, "ok": true, "deleted": false, "simulated": true}],
+                "summary": {"succeeded": 1, "failed": 0},
+            });
+            add_agent_mode(&mut result, options.agent);
+            add_simulation_mode(&mut result, true);
+            emit_machine_json(options, &mut result);
+        } else {
+            emit(options, &i18n.format(Key::CliDeletePreview, &[&path]));
+            emit(options, &i18n.format(Key::CliSummary, &[&1, &0]));
+        }
+        return 0;
     }
 
     match delete_file_with_options(path, save_options.clone()) {
@@ -451,6 +503,12 @@ fn emit(options: &mut options::Options, text: &str) {
 fn add_agent_mode(result: &mut Value, agent: bool) {
     if agent {
         result["mode"] = json!("agent");
+    }
+}
+
+fn add_simulation_mode(result: &mut Value, simulate: bool) {
+    if simulate {
+        result["simulated"] = json!(true);
     }
 }
 
@@ -788,7 +846,7 @@ fn add_machine_value(
     options: &options::Options,
 ) {
     if options.command == Command::Remove {
-        result["removed"] = json!(true);
+        result["removed"] = json!(!options.simulate);
         return;
     }
     if options.command == Command::Json {
@@ -936,6 +994,7 @@ fn print_operation_error(
         "summary": {"succeeded": 0, "failed": 1},
     });
     add_agent_mode(&mut result, options.agent);
+    add_simulation_mode(&mut result, options.simulate);
     emit_machine_json(options, &mut result);
     exit_code
 }
@@ -951,6 +1010,7 @@ fn print_machine_error_for_options(
         "error": {"code": code, "message": message},
     });
     add_agent_mode(&mut result, options.agent);
+    add_simulation_mode(&mut result, options.simulate);
     emit_machine_json(options, &mut result);
     exit_code
 }

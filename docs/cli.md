@@ -79,6 +79,37 @@ SNBT 支持：
 
 列表元素必须保持列表声明的类型。文件根和 region chunk 根必须保持 compound。
 
+## 内容预演
+
+`--simulate` 是编辑类命令的干运行选项。命令会在内存中执行相同的编辑和即时校验，并输出编辑后的 SNBT 内容，但不会保存 NBT、创建备份或锁文件。它适用于 `--setvalue`、`--setlist`、`--set`、`--remove`、`--create`、`--merge` 和 `--json`；不能与只读的 `--print`/`--printtree` 组合使用。
+
+```powershell
+# 预演替换标签；输出包含 Health:42s 的完整根 compound
+nbtutil --path level.dat --tag-path '$.Data.Player.Health' --set '42s' --simulate
+
+# --path 指向嵌套标签时，预演内容以该选中标签为根
+nbtutil --path level.dat/Data/Player/Health --setvalue 20 --simulate
+
+# 预演新建文件；不会创建 new.dat 或锁文件
+nbtutil --path new.dat --create '{LevelName:"New World"}' --simulate
+
+# 预演 JSON 导出；JSON 写到标准输出，不创建 out.json
+nbtutil --path level.dat --json out.json --simulate
+
+# 预演删除；保留原文件，也不创建备份
+nbtutil --path level.dat --delete-file --simulate
+```
+
+文本模式先输出 `<path>: SIMULATED (not saved)`，再输出预演内容，最后输出普通汇总。SNBT 预演不包含 NBT 根名称；新建文件的压缩格式和根名称仍会按命令选项在内存中设置，但不会写入磁盘。`--max-output` 对预演文本同样生效。
+
+配合 `--machine-json` 或 `--agent` 时，标准输出仍只有一条 JSON：
+
+```powershell
+nbtutil --path level.dat --tag-path '$.Data.Player.Health' --set '42s' --simulate --agent
+```
+
+预演响应在顶层和每个成功结果中包含 `simulated:true`，结果中包含 `saved:false`。NBT 编辑结果额外包含 `preview`（编辑后的 SNBT 字符串），并保留现有的 `type`、`value` 和 agent `tree`；`--json` 的 `preview` 是 JSON 文本，`output` 仍是原本计划写入的文件路径。`--remove` 在预演结果中返回 `removed:false`，`--delete-file` 返回 `deleted:false`。`validated:true` 表示内存中的编辑结果已通过即时校验，不代表文件已保存。编辑或校验失败时不会返回预演内容，退出码与普通命令一致。
+
 ## 机器可读 JSON
 
 ```powershell
@@ -95,7 +126,7 @@ nbtutil --path level.dat --tag-path '$.Data.Player.Health' --print --machine-jso
 
 - 标准输出只包含一条 JSON；人类可读的进度、`OK` 和汇总不会输出。
 - `results[].type` 显式说明 NBT 类型；`byte` 和字节数组按有符号数值输出。`long` 和 `long_array` 始终输出十进制字符串，避免 JavaScript `JSON.parse` 丢失超过 53 位的精度。
-- 成功的编辑结果包含 `results[].validated:true`，表示保存前即时校验已通过。
+- 成功的编辑结果包含 `results[].validated:true`，表示保存前即时校验已通过；配合 `--simulate` 时表示内存中的即时校验已通过，文件不会保存。
 - 非有限浮点数输出为字符串，避免生成非法 JSON。
 - 参数、标签路径、读取或操作失败时返回 `{"ok":false,...}`，进程退出码非零；批量中单个目标的读取或操作失败会在 `results[].error` 中保留具体原因。
 - `--json-machine` 是 `--machine-json` 的别名。
@@ -153,7 +184,7 @@ Agent 成功响应示例（节选）：
 - 每个节点都有 `name` 和 `type`。标量与 primitive array 使用 `value`；compound 使用 `children`；list 额外包含 `element_type`，其子节点名称是字符串形式的索引。
 - `byte` 和字节数组按有符号数值输出；非有限浮点数输出为字符串。`long` 和 `long_array` 的数值统一输出为十进制字符串，避免 JavaScript `number` 丢失超过 53 位的精度。
 - `--max-tree-bytes` 默认 `1048576`（1 MiB），分别限制单个结果的 `tree` 和选中 `value` 的 JSON 字节数；`0` 表示不限。树超限时保留根路径和预算内可容纳的兄弟/子节点，无法容纳的节点变为带 `original_bytes` 的 `{"name":...,"type":...,"truncated":true}`，不会再把整树替换成一个标记；同时增加 `tree_truncated`、实际完整字节数和预算字段。选中值超限时仍使用 `{"truncated":true}`。
-- 编辑结果中的树在保存和即时校验成功后生成，不受 `--max-output` 截断影响。编辑失败时不返回 `tree`，避免把未提交的内存状态误认为文件内容。
+- 编辑结果中的树在保存和即时校验成功后生成，不受 `--max-output` 截断影响；`--simulate` 时则在内存中的即时校验成功后生成，并通过 `simulated:true` 明确标记为预演。编辑失败时不返回 `tree`，避免把未提交的内存状态误认为文件内容。
 - `--print`/`--printtree` 遇到目录时会展开为目录下的文档目标；region 文件会展开到 chunk。通配符或目录选中多个目标时，每个成功结果分别附带自己的树。`--delete-file` 没有 NBT 树，只返回 `deleted:true`。
 - 不带 `--agent` 的 `--machine-json` 保持原有响应结构，不添加 `mode`、`tree` 或 agent 专用截断字段。
 

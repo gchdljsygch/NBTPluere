@@ -33,6 +33,7 @@ pub(super) struct Options {
     pub(super) compression: Option<CompressionType>,
     pub(super) root_name: Option<String>,
     pub(super) overwrite: bool,
+    pub(super) simulate: bool,
     pub(super) output_chars_used: usize,
 }
 
@@ -63,6 +64,7 @@ const OPTION_NAMES: &[&str] = &[
     "compression",
     "root-name",
     "overwrite",
+    "simulate",
     "help",
 ];
 
@@ -84,6 +86,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
         compression: None,
         root_name: None,
         overwrite: false,
+        simulate: false,
         output_chars_used: 0,
     };
     let mut current_key: Option<&'static str> = None;
@@ -265,6 +268,10 @@ pub(super) fn parse_options(args: &[String]) -> Result<Options, OptionError> {
                 no_value(inline_value, &name)?;
                 options.overwrite = true;
             }
+            "simulate" => {
+                no_value(inline_value, &name)?;
+                options.simulate = true;
+            }
             "print" => {
                 no_value(inline_value, &name)?;
                 options.command = Command::Print;
@@ -372,6 +379,21 @@ fn no_value(inline: Option<String>, name: &str) -> Result<(), OptionError> {
 }
 
 pub(super) fn options_valid(options: &Options) -> bool {
+    if options.simulate
+        && !matches!(
+            options.command,
+            Command::SetValue
+                | Command::SetList
+                | Command::Set
+                | Command::Remove
+                | Command::Create
+                | Command::Merge
+                | Command::Json
+                | Command::DeleteFile
+        )
+    {
+        return false;
+    }
     if options.command != Command::Create
         && (options.compression.is_some() || options.root_name.is_some() || options.overwrite)
     {

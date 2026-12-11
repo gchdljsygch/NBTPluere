@@ -37,6 +37,129 @@ pub fn parse(input: &str) -> Result<Tag, SnbtError> {
     Ok(value)
 }
 
+/// Serialize a tag as compact, standard SNBT.
+pub fn serialize(tag: &Tag) -> String {
+    let mut output = String::new();
+    write_tag(tag, &mut output);
+    output
+}
+
+fn write_tag(tag: &Tag, output: &mut String) {
+    match tag {
+        Tag::End => output.push_str("0b"),
+        Tag::Byte(value) => {
+            output.push_str(&(*value as i8).to_string());
+            output.push('b');
+        }
+        Tag::Short(value) => {
+            output.push_str(&value.to_string());
+            output.push('s');
+        }
+        Tag::Int(value) => output.push_str(&value.to_string()),
+        Tag::Long(value) => {
+            output.push_str(&value.to_string());
+            output.push('L');
+        }
+        Tag::Float(value) => {
+            output.push_str(&value.to_string());
+            output.push('f');
+        }
+        Tag::Double(value) => {
+            output.push_str(&value.to_string());
+            output.push('d');
+        }
+        Tag::ByteArray(values) => {
+            write_array("B", values.iter().map(|v| (*v as i8).to_string()), output)
+        }
+        Tag::IntArray(values) => write_array("I", values.iter().map(ToString::to_string), output),
+        Tag::LongArray(values) => write_array("L", values.iter().map(|v| format!("{v}L")), output),
+        Tag::String(value) => write_string(value, output),
+        Tag::List(list) => {
+            output.push('[');
+            for (index, value) in list.items().iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                write_tag(value, output);
+            }
+            output.push(']');
+        }
+        Tag::Compound(compound) => {
+            output.push('{');
+            for (index, (key, value)) in compound.iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                write_key(key, output);
+                output.push(':');
+                write_tag(value, output);
+            }
+            output.push('}');
+        }
+        // The binary writer also emits legacy short arrays as standard lists.
+        Tag::ShortArray(values) => {
+            output.push('[');
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                output.push_str(&value.to_string());
+                output.push('s');
+            }
+            output.push(']');
+        }
+    }
+}
+
+fn write_array<T: ToString>(prefix: &str, values: impl Iterator<Item = T>, output: &mut String) {
+    output.push('[');
+    output.push_str(prefix);
+    output.push(';');
+    for (index, value) in values.enumerate() {
+        if index > 0 {
+            output.push(',');
+        }
+        if prefix == "B" {
+            output.push_str(&value.to_string());
+            output.push('b');
+        } else {
+            output.push_str(&value.to_string());
+        }
+    }
+    output.push(']');
+}
+
+fn write_key(key: &str, output: &mut String) {
+    if !key.is_empty()
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '+' | '-'))
+    {
+        output.push_str(key);
+    } else {
+        write_string(key, output);
+    }
+}
+
+fn write_string(value: &str, output: &mut String) {
+    output.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            ch if ch.is_control() => {
+                use std::fmt::Write as _;
+                let _ = write!(output, "\\u{:04x}", ch as u32);
+            }
+            ch => output.push(ch),
+        }
+    }
+    output.push('"');
+}
+
 struct Parser<'a> {
     input: &'a str,
     position: usize,
@@ -388,6 +511,46 @@ fn parse_scalar(text: &str) -> Option<Tag> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serializes_standard_snbt_and_round_trips_types() {
+        let value = parse(
+            r#"{text:"a\"b\n",key_with_space:{x:1b,short:2s,long:3L,float:1.5f,double:2.5d},list:[1,2],bytes:[B;-1b,2b],ints:[I;3,4],longs:[L;5L,6L]}"#,
+        )
+        .unwrap();
+        let text = serialize(&value);
+        assert!(text.contains("key_with_space:"), "{text}");
+        assert!(text.contains("[B;-1b,2b]"), "{text}");
+        assert_eq!(parse(&text).unwrap(), value);
+    }
+
+    #[test]
+    fn serializes_legacy_short_arrays_as_standard_short_lists() {
+        let value = Tag::ShortArray(vec![1, -2]);
+        let text = serialize(&value);
+        assert_eq!(text, "[1s,-2s]");
+        assert_eq!(
+            parse(&text).unwrap(),
+            Tag::List(TagList::with_items(
+                TagType::Short,
+                vec![Tag::Short(1), Tag::Short(-2)]
+            ))
+        );
+    }
+
+    #[test]
+    fn serializes_empty_containers_and_arrays() {
+        for (tag, expected) in [
+            (Tag::Compound(crate::TagCompound::new()), "{}"),
+            (Tag::List(TagList::new(TagType::Byte)), "[]"),
+            (Tag::ByteArray(Vec::new()), "[B;]"),
+            (Tag::IntArray(Vec::new()), "[I;]"),
+            (Tag::LongArray(Vec::new()), "[L;]"),
+        ] {
+            assert_eq!(serialize(&tag), expected);
+            assert_eq!(parse(expected).unwrap(), tag);
+        }
+    }
 
     #[test]
     fn parses_scalar_suffixes_and_defaults() {

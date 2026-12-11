@@ -248,24 +248,12 @@ pub(super) fn process(
             let Some(json_path) = options.values.first() else {
                 return Err(OperationError::MissingJsonPath);
             };
-            let json_text = if let Some(tag) = store.tag_for_json(id) {
-                json::serialize(&tag)
-            } else if matches!(store.kind(id), NodeKind::NbtFile { .. }) {
-                if store.expand(id).is_err() {
-                    return Err(OperationError::ExpandNbt);
-                }
-                let mut root = nbt_model::format::TagCompound::new();
-                let children = store.children(id).to_vec();
-                for child in children {
-                    if let Some(tag) = store.tag_for_json(child) {
-                        let name = store.node_name(child).unwrap_or_default();
-                        let _ = root.add(name, tag);
-                    }
-                }
-                json::serialize(&Tag::Compound(root))
-            } else {
-                return Err(OperationError::JsonUnsupported);
-            };
+            let json_text = json_export_text(store, id)?;
+
+            if options.simulate {
+                emit(options, &json_text);
+                return Ok(());
+            }
 
             // Preserve the original File.OpenWrite behaviour: do not truncate.
             let mut file = std::fs::OpenOptions::new()
@@ -279,6 +267,28 @@ pub(super) fn process(
         }
         Command::None | Command::Help | Command::DeleteFile => Err(OperationError::NoCommand),
     }
+}
+
+pub(super) fn json_export_text(
+    store: &mut NodeStore,
+    id: NodeId,
+) -> Result<String, OperationError> {
+    if let Some(tag) = store.tag_for_json(id) {
+        return Ok(json::serialize(&tag));
+    }
+    if !matches!(store.kind(id), NodeKind::NbtFile { .. }) {
+        return Err(OperationError::JsonUnsupported);
+    }
+    store.expand(id).map_err(|_| OperationError::ExpandNbt)?;
+    let mut root = nbt_model::format::TagCompound::new();
+    let children = store.children(id).to_vec();
+    for child in children {
+        if let Some(tag) = store.tag_for_json(child) {
+            let name = store.node_name(child).unwrap_or_default();
+            let _ = root.add(name, tag);
+        }
+    }
+    Ok(json::serialize(&Tag::Compound(root)))
 }
 
 fn select_tag_path_node(

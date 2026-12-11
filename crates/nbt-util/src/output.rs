@@ -128,6 +128,7 @@ fn print_usage_text(i18n: I18n) {
         ("-compression=VALUE", Key::CliCompression),
         ("-root-name=VALUE", Key::CliRootName),
         ("-overwrite", Key::CliOverwrite),
+        ("-simulate", Key::CliSimulate),
         ("-help", Key::CliHelp),
     ];
     for (prototype, description) in entries {
