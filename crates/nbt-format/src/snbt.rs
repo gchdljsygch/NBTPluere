@@ -236,7 +236,10 @@ impl<'a> Parser<'a> {
         }
         Ok(match kind {
             TagType::ByteArray => Tag::ByteArray(bytes),
-            TagType::ShortArray => Tag::ShortArray(shorts),
+            TagType::ShortArray => Tag::List(TagList::with_items(
+                TagType::Short,
+                shorts.into_iter().map(Tag::Short).collect(),
+            )),
             TagType::IntArray => Tag::IntArray(ints),
             TagType::LongArray => Tag::LongArray(longs),
             _ => unreachable!(),
@@ -422,6 +425,21 @@ mod tests {
             panic!("list")
         };
         assert_eq!(list.items(), &[Tag::Int(1), Tag::Int(2), Tag::Int(3)]);
+    }
+
+    #[test]
+    fn short_array_snbt_uses_standard_short_list() {
+        let expected = Tag::List(TagList::with_items(
+            TagType::Short,
+            vec![Tag::Short(1), Tag::Short(2)],
+        ));
+        assert_eq!(parse("[S;1s,2s]").unwrap(), expected);
+        assert_eq!(parse("[S;1,2]").unwrap(), expected);
+        assert_eq!(parse("[1s,2s]").unwrap(), expected);
+        assert_eq!(
+            parse("[S;]").unwrap(),
+            Tag::List(TagList::new(TagType::Short))
+        );
     }
 
     #[test]

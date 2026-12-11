@@ -4,13 +4,12 @@
 //!
 //! * The root tag must be `TAG_COMPOUND`; any other leading type byte yields a
 //!   tree with no root instead of an error.
-//! * Strings are UTF-8 with a **signed 16-bit** byte length.  Invalid UTF-8 is
+//! * Strings are UTF-8 with an **unsigned 16-bit** byte length. Invalid UTF-8 is
 //!   decoded with replacement characters, like `Encoding.UTF8`.
 //! * A list whose element type is `TAG_END` is read as an *empty byte list*
 //!   even when its length field is non-zero (no payload is consumed).
-//! * The writer casts the UTF-8 byte length to `short`, so strings longer than
-//!   32767 bytes wrap to a negative length (the file becomes unreadable by this
-//!   same reader).  This is reproduced for byte-identical output.
+//! * Legacy `TAG_SHORT_ARRAY` (13) values are accepted on read but written as a
+//!   standard `TAG_LIST` of `TAG_SHORT` values.
 //! * Compound entries are written in map enumeration order, terminated by a
 //!   lone `TAG_END` byte.
 
@@ -32,6 +31,13 @@ pub enum ByteOrder {
 }
 
 impl ByteOrder {
+    fn u16(self, bytes: [u8; 2]) -> u16 {
+        match self {
+            Self::Big => u16::from_be_bytes(bytes),
+            Self::Little => u16::from_le_bytes(bytes),
+        }
+    }
+
     fn i16(self, bytes: [u8; 2]) -> i16 {
         match self {
             Self::Big => i16::from_be_bytes(bytes),
@@ -75,6 +81,13 @@ impl ByteOrder {
     }
 
     fn bytes_f64(self, value: f64) -> [u8; 8] {
+        match self {
+            Self::Big => value.to_be_bytes(),
+            Self::Little => value.to_le_bytes(),
+        }
+    }
+
+    fn bytes_u16(self, value: u16) -> [u8; 2] {
         match self {
             Self::Big => value.to_be_bytes(),
             Self::Little => value.to_le_bytes(),
@@ -250,25 +263,30 @@ pub fn read_string<R: Read>(reader: &mut R) -> Result<String> {
 }
 
 fn read_string_with_order<R: Read>(reader: &mut R, order: ByteOrder) -> Result<String> {
-    let len = read_i16(reader, order)?;
-    if len < 0 {
-        return Err(NbtError::NegativeLength);
+    let mut length_bytes = [0u8; 2];
+    if read_some(reader, &mut length_bytes)? < 2 {
+        return Err(NbtError::EndOfStream);
     }
-    let bytes = read_exact_bytes(reader, len as usize)?;
+    let bytes = read_exact_bytes(reader, order.u16(length_bytes) as usize)?;
     // .NET `Encoding.UTF8.GetString` replaces invalid sequences with U+FFFD.
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Writes a length-prefixed UTF-8 string, wrapping the length to 16 bits like
-/// `BitConverter.GetBytes((short)bytes.Length)`.
+/// Writes a length-prefixed UTF-8 string using the NBT unsigned 16-bit byte
+/// length. Strings longer than 65535 UTF-8 bytes cannot be represented.
 pub fn write_string<W: Write>(writer: &mut W, value: &str) -> Result<()> {
     write_string_with_order(writer, value, ByteOrder::Big)
 }
 
 fn write_string_with_order<W: Write>(writer: &mut W, value: &str, order: ByteOrder) -> Result<()> {
     let bytes = value.as_bytes();
-    let len = bytes.len() as u16;
-    writer.write_all(&order.bytes_i16(len as i16))?;
+    let len = u16::try_from(bytes.len()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "NBT string exceeds 65535 UTF-8 bytes",
+        )
+    })?;
+    writer.write_all(&order.bytes_u16(len))?;
     writer.write_all(bytes)?;
     Ok(())
 }
@@ -401,7 +419,8 @@ fn read_compound_payload<R: Read>(
     }
 }
 
-/// Writes a tag payload for its type.
+/// Writes a tag payload for its type. Legacy `TAG_SHORT_ARRAY` values use the
+/// standard `TAG_LIST`/`TAG_SHORT` wire representation.
 pub fn write_tag_value<W: Write>(writer: &mut W, tag: &Tag) -> Result<()> {
     write_value_at_depth(writer, tag, 0, ByteOrder::Big)
 }
@@ -413,13 +432,20 @@ fn check_nesting(tag_type: TagType, depth: usize) -> Result<()> {
     Ok(())
 }
 
+fn wire_tag_type(tag: &Tag) -> TagType {
+    match tag {
+        Tag::ShortArray(_) => TagType::List,
+        _ => tag.tag_type(),
+    }
+}
+
 fn write_value_at_depth<W: Write>(
     writer: &mut W,
     tag: &Tag,
     depth: usize,
     order: ByteOrder,
 ) -> Result<()> {
-    check_nesting(tag.tag_type(), depth)?;
+    check_nesting(wire_tag_type(tag), depth)?;
     match tag {
         Tag::End => {}
         Tag::Byte(v) => writer.write_all(&[*v])?,
@@ -434,16 +460,15 @@ fn write_value_at_depth<W: Write>(
         }
         Tag::String(s) => write_string_with_order(writer, s, order)?,
         Tag::List(list) => {
-            if list.is_empty() {
-                // An empty list keeps its declared value type in Substrate.
-                writer.write_all(&[list.value_type() as u8])?;
-                writer.write_all(&order.bytes_i32(0))?;
+            let value_type = if list.value_type() == TagType::ShortArray {
+                TagType::List
             } else {
-                writer.write_all(&[list.value_type() as u8])?;
-                writer.write_all(&order.bytes_i32(list.len() as i32))?;
-                for item in list.items() {
-                    write_value_at_depth(writer, item, depth + 1, order)?;
-                }
+                list.value_type()
+            };
+            writer.write_all(&[value_type as u8])?;
+            writer.write_all(&order.bytes_i32(list.len() as i32))?;
+            for item in list.items() {
+                write_value_at_depth(writer, item, depth + 1, order)?;
             }
         }
         Tag::Compound(compound) => write_compound_payload(writer, compound, depth + 1, order)?,
@@ -460,6 +485,7 @@ fn write_value_at_depth<W: Write>(
             }
         }
         Tag::ShortArray(data) => {
+            writer.write_all(&[TagType::Short as u8])?;
             writer.write_all(&order.bytes_i32(data.len() as i32))?;
             for v in data {
                 writer.write_all(&order.bytes_i16(*v))?;
@@ -476,7 +502,7 @@ fn write_named_tag<W: Write>(
     depth: usize,
     order: ByteOrder,
 ) -> Result<()> {
-    let tag_type = tag.tag_type();
+    let tag_type = wire_tag_type(tag);
     writer.write_all(&[tag_type as u8])?;
     if tag_type != TagType::End {
         write_string_with_order(writer, name, order)?;
@@ -631,11 +657,21 @@ mod tests {
     }
 
     #[test]
-    fn negative_string_length_is_error() {
-        let mut bytes: Vec<u8> = vec![10];
-        bytes.extend_from_slice(&[0xFF, 0xFE]); // -2
-        let err = NbtTree::read_from(&mut &bytes[..]).unwrap_err();
-        assert!(matches!(err, NbtError::NegativeLength));
+    fn unsigned_string_length_reads_full_16_bit_range() {
+        for len in [32_768u16, 65_535] {
+            let mut bytes = len.to_be_bytes().to_vec();
+            bytes.resize(2 + len as usize, b'a');
+            assert_eq!(
+                read_string(&mut bytes.as_slice()).unwrap(),
+                "a".repeat(len as usize)
+            );
+        }
+    }
+
+    #[test]
+    fn truncated_unsigned_string_length_is_end_of_stream() {
+        let err = read_string(&mut &0xFFFFu16.to_be_bytes()[..]).unwrap_err();
+        assert!(matches!(err, NbtError::EndOfStream));
     }
 
     #[test]
@@ -654,20 +690,100 @@ mod tests {
     }
 
     #[test]
-    fn string_length_wraps_to_short_on_write() {
-        // A string of 40000 ASCII chars writes a wrapped (negative) length.
+    fn string_lengths_round_trip_up_to_u16_max() {
+        for len in [32_768usize, 65_535] {
+            let mut root = TagCompound::new();
+            root.add("s", Tag::String("a".repeat(len)));
+            let tree = NbtTree::with_root("", root);
+            let bytes = tree.to_bytes().unwrap();
+            // Root: 10 00 00, then TAG_STRING 00 01 's', then length bytes.
+            let len_offset = 3 + 1 + 2 + 1;
+            assert_eq!(
+                &bytes[len_offset..len_offset + 2],
+                &(len as u16).to_be_bytes()
+            );
+            assert_eq!(NbtTree::read_from(&mut &bytes[..]).unwrap(), tree);
+        }
+    }
+
+    #[test]
+    fn little_endian_string_lengths_round_trip_up_to_u16_max() {
+        let value = "a".repeat(65_535);
         let mut root = TagCompound::new();
-        root.add("s", Tag::String("a".repeat(40000)));
+        root.add("s", Tag::String(value.clone()));
+        let tree = NbtTree::with_root("", root);
+        let mut bytes = Vec::new();
+        tree.write_to_with_order(&mut bytes, ByteOrder::Little)
+            .unwrap();
+        let len_offset = 3 + 1 + 2 + 1;
+        assert_eq!(&bytes[len_offset..len_offset + 2], &65_535u16.to_le_bytes());
+        let parsed =
+            NbtTree::read_from_with_order(&mut bytes.as_slice(), ByteOrder::Little).unwrap();
+        assert_eq!(
+            parsed.root.as_ref().unwrap().get("s"),
+            Some(&Tag::String(value))
+        );
+    }
+
+    #[test]
+    fn strings_over_u16_max_are_rejected_before_writing() {
+        let mut bytes = Vec::new();
+        let err = write_string(&mut bytes, &"a".repeat(65_536)).unwrap_err();
+        assert!(matches!(
+            err,
+            NbtError::Io(ref error) if error.kind() == std::io::ErrorKind::InvalidInput
+        ));
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn short_array_writes_as_standard_short_list() {
+        let mut root = TagCompound::new();
+        root.add("s", Tag::ShortArray(vec![1, 2]));
         let tree = NbtTree::with_root("", root);
         let bytes = tree.to_bytes().unwrap();
-        // Root: 10 00 00, then TAG_STRING 00 01 's', then length bytes.
-        let len_offset = 3 + 1 + 2 + 1;
         assert_eq!(
-            &bytes[len_offset..len_offset + 2],
-            &(40000u16).to_be_bytes()
+            bytes,
+            vec![
+                10, 0, 0, // root compound with an empty name
+                9, 0, 1, b's', // TAG_LIST "s"
+                2, 0, 0, 0, 2, // TAG_SHORT elements, length 2
+                0, 1, 0, 2, // shorts 1 and 2
+                0, // compound terminator
+            ]
         );
-        // Re-reading fails because the length is negative.
-        assert!(NbtTree::read_from(&mut &bytes[..]).is_err());
+        let parsed = NbtTree::read_from(&mut &bytes[..]).unwrap();
+        let expected = Tag::List(TagList::with_items(
+            TagType::Short,
+            vec![Tag::Short(1), Tag::Short(2)],
+        ));
+        assert_eq!(parsed.root.as_ref().unwrap().get("s"), Some(&expected));
+    }
+
+    #[test]
+    fn legacy_short_array_is_upgraded_on_write() {
+        let bytes = vec![
+            10, 0, 0, // root compound with an empty name
+            13, 0, 1, b's', // legacy TAG_SHORT_ARRAY "s"
+            0, 0, 0, 2, // length 2
+            0, 1, 0, 2, // shorts 1 and 2
+            0, // compound terminator
+        ];
+        let parsed = NbtTree::read_from(&mut &bytes[..]).unwrap();
+        assert_eq!(
+            parsed.root.as_ref().unwrap().get("s"),
+            Some(&Tag::ShortArray(vec![1, 2]))
+        );
+        let rewritten = parsed.to_bytes().unwrap();
+        assert!(!rewritten.contains(&13));
+        let reparsed = NbtTree::read_from(&mut &rewritten[..]).unwrap();
+        assert_eq!(
+            reparsed.root.as_ref().unwrap().get("s"),
+            Some(&Tag::List(TagList::with_items(
+                TagType::Short,
+                vec![Tag::Short(1), Tag::Short(2)],
+            )))
+        );
     }
 
     #[test]

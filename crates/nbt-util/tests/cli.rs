@@ -4,7 +4,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use nbt_format::{save_tree_file, CompressionType, NbtTree, Tag, TagCompound, TagList, TagType};
+use nbt_format::{
+    load_tree_file_auto_detect, save_tree_file, CompressionType, NbtTree, Tag, TagCompound,
+    TagList, TagType,
+};
 
 struct TempDir(PathBuf);
 
@@ -587,6 +590,23 @@ fn snbt_remove_create_and_merge_update_files() {
     assert!(text.contains(" | Nums: 3 entries"), "{text}");
     assert!(text.contains(" | Extra: 1 entry"), "{text}");
     assert!(text.contains(" | Name: Alex"), "{text}");
+}
+
+#[test]
+fn snbt_short_array_alias_writes_standard_short_list() {
+    let dir = TempDir::new("snbt-short-list");
+    let output = run(
+        dir.path(),
+        &["--path", "new.nbt", "--create", "{Shorts:[S;1s,2s]}"],
+    );
+    assert!(output.status.success(), "{output:?}");
+
+    let (tree, _, _) = load_tree_file_auto_detect(dir.path().join("new.nbt")).unwrap();
+    let Tag::List(list) = tree.root.as_ref().unwrap().get("Shorts").unwrap() else {
+        panic!("Shorts is not a list");
+    };
+    assert_eq!(list.value_type(), TagType::Short);
+    assert_eq!(list.items(), &[Tag::Short(1), Tag::Short(2)]);
 }
 
 #[test]

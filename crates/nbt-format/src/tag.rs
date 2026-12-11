@@ -30,6 +30,8 @@ pub enum TagType {
     Compound = 10,
     IntArray = 11,
     LongArray = 12,
+    /// Legacy non-standard type retained for read compatibility. The writer
+    /// emits a standard `TAG_LIST` whose element type is `TAG_SHORT`.
     ShortArray = 13,
 }
 
@@ -127,7 +129,6 @@ impl TagType {
             TagType::List,
             TagType::Compound,
             TagType::IntArray,
-            TagType::ShortArray,
             TagType::LongArray,
         ]
     }

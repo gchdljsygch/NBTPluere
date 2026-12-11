@@ -14,7 +14,7 @@ CLI 默认使用 `--byte-order auto`，可识别的未压缩或压缩小端载�
 
 - 定宽数值、数组、浮点和字符串长度按显式 `ByteOrder` 读写；底层 API 默认大端，CLI 默认自动识别；
 - 文件根必须是带名称的 `TAG_Compound`；
-- 字符串长度是有符号 16 位；
+- 字符串长度是无符号 16 位；
 - 支持 gzip、zlib、deflate 和未压缩输入，自动探测会保留原压缩方式；
 - CLI 默认自动识别可辨识的独立小端 NBT 载荷，也可通过 `--byte-order big|little` 强制指定字节序；
 - 自动模式覆盖未压缩、gzip、zlib 和 deflate；显式大端模式仍拒绝可识别的小端 NBT，所有模式都会拒绝 Bedrock `level.dat` 8 字节头部；
@@ -25,7 +25,7 @@ CLI 默认使用 `--byte-order auto`，可识别的未压缩或压缩小端载�
 
 ## Bedrock 存储格式差异
 
-根据 Minecraft Wiki 的格式说明，Bedrock 存储格式使用小端、定宽数值；字符串长度仍是 2 字节小端有符号短整型，字符串内容是 UTF-8。`level.dat` 还有一个 8 字节头：
+根据 Minecraft Wiki 的格式说明，Bedrock 存储格式使用小端、定宽数值；字符串长度仍是 2 字节小端无符号短整型，字符串内容是 UTF-8。`level.dat` 还有一个 8 字节头：
 
 1. 4 字节小端有符号整型：存储版本；
 2. 4 字节小端有符号整型：后续 NBT 数据长度；

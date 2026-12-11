@@ -71,7 +71,7 @@ cargo build --release
 
 以下行为经过逐行对照实现并有测试覆盖：
 
-* **NBT 二进制格式**：tag 类型包含非标准的 `TAG_SHORT_ARRAY`(13)/`TAG_LONG_ARRAY`(12)；字符串为 UTF-8 + 有符号 16 位长度（超长字符串按 `short` 回绕，和原版一样会写出后续无法读取的文件）；`TAG_END` 空列表保留原元素类型，避免无实质编辑时产生字节差异；根标签必须是 `TAG_COMPOUND`。
+* **NBT 二进制格式**：保留对非标准 `TAG_SHORT_ARRAY`(13) 的读取，但写出时转换为标准 `TAG_LIST`/`TAG_SHORT`；字符串为 UTF-8 + 无符号 16 位长度（超过 65535 字节时拒绝写入）；`TAG_END` 空列表保留原元素类型，避免无实质编辑时产生字节差异；根标签必须是 `TAG_COMPOUND`。
 * **.NET `Dictionary` 枚举顺序**：compound 使用插入顺序 + LIFO 空闲槽复用。重命名 = `Remove` + `Add`，可能把条目移动到更早的槽位；保存输出逐字节复刻该顺序。共享模型（`nbt-model::shared`）使用同一套槽位语义，因此 GUI 操作后的存盘顺序与 C# 版一致。
 * **字节显示/解析的不对称**：Substrate 的 `TagNodeByte` 内部是无符号 byte。树中显示为有符号（`255` → `-1`），CLI `--setvalue` 按 `byte.TryParse` 解析（0..255），而 GUI 的 Edit Value 按 `sbyte.Parse` 解析（-128..127）——三种行为均按原版实现。
 * **浮点显示**：使用 .NET Framework 的 G7/G15 格式（7/15 位有效数字、去尾零、按指数切换科学计数法），与原版 Windows 构建一致。

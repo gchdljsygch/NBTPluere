@@ -899,10 +899,16 @@ mod tests {
     #[test]
     fn validation_rejects_payloads_that_cannot_be_read_back() {
         let mut root = TagCompound::new();
-        root.add("text", Tag::String("x".repeat(40000)));
+        root.add("text", Tag::String("x".repeat(65_536)));
         let tree = NbtTree::with_root("", root);
         let error = validate_tree(&tree, ByteOrder::Big).unwrap_err();
-        assert!(matches!(error, NbtError::NegativeLength), "{error:?}");
+        assert!(
+            matches!(
+                error,
+                NbtError::Io(ref error) if error.kind() == std::io::ErrorKind::InvalidInput
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]

@@ -3,9 +3,9 @@
 //!
 //! It provides:
 //!
-//! * [`Tag`]/[`TagType`] — the NBT tag model, including the non-standard
-//!   `TAG_SHORT_ARRAY` (13) and `TAG_LONG_ARRAY` (12) types used by modded
-//!   Minecraft data.
+//! * [`Tag`]/[`TagType`] — the NBT tag model, including legacy read support for
+//!   the non-standard `TAG_SHORT_ARRAY` (13). It is written as a standard list of
+//!   shorts, alongside `TAG_LONG_ARRAY` (12).
 //! * [`TagCompound`] — a string keyed map that reproduces .NET
 //!   `Dictionary<string, TagNode>` enumeration order (insertion order with
 //!   LIFO reuse of removed slots).  Byte-for-byte reproduction of files written
